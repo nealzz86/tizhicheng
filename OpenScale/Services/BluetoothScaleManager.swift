@@ -52,6 +52,24 @@ final class BluetoothScaleManager: NSObject {
     @ObservationIgnored private var afuSession: AfuB1Session?
     @ObservationIgnored private var afuWriteCharacteristic: CBCharacteristic?
     @ObservationIgnored private var afuPendingServiceCount = 0
+    @ObservationIgnored private var afuFrameSeen = false
+    @ObservationIgnored private var afuWatchdog: Timer?
+    @ObservationIgnored private var connectingID: UUID?
+    /// Blocks auto-reconnect for a while after a session-driven disconnect, so a scale
+    /// that keeps advertising does not get reconnected in a loop.
+    @ObservationIgnored private var autoReconnectSuppressedUntil: Date?
+
+    /// UUID of the scale we last connected to, so it can be reconnected automatically the
+    /// next time it shows up (the scale only advertises once someone steps on it).
+    private static let autoReconnectKey = "autoReconnectScaleID"
+    var autoReconnectEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "autoReconnectEnabled") }
+        set { UserDefaults.standard.set(newValue, forKey: "autoReconnectEnabled") }
+    }
+    private var autoReconnectID: UUID? {
+        get { UserDefaults.standard.string(forKey: Self.autoReconnectKey).flatMap(UUID.init) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: Self.autoReconnectKey) }
+    }
 
     /// Profile used for the AFU body-composition session; set by the scan screen.
     var userInfo: ScaleUserInfo?
@@ -97,9 +115,11 @@ final class BluetoothScaleManager: NSObject {
         latestReading = nil
         latestWeightKg = nil
         isScanning = true
+        // Duplicates are needed for auto-reconnect: the scale re-advertises after each
+        // weigh, and without repeated callbacks we would never notice it come back.
         central?.scanForPeripherals(
             withServices: nil,
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
         appendLog("开始扫描附近的蓝牙设备…")
     }
@@ -109,6 +129,21 @@ final class BluetoothScaleManager: NSObject {
         central?.stopScan()
         isScanning = false
         appendLog("停止扫描")
+    }
+
+    /// Starts (or keeps) scanning without clearing the current reading — used by the
+    /// app-wide listener, which must not wipe the weigh-in it just detected.
+    func resumeScan() {
+        ensureCentral()
+        wantsScan = true
+        guard bluetoothState == .poweredOn else { return }
+        guard !isScanning else { return }
+        isScanning = true
+        central?.scanForPeripherals(
+            withServices: nil,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+        )
+        appendLog("继续扫描附近的蓝牙秤…")
     }
 
     func connect(_ device: DiscoveredScale) {
@@ -125,6 +160,8 @@ final class BluetoothScaleManager: NSObject {
         afuSession = nil
         afuWriteCharacteristic = nil
         afuPendingServiceCount = 0
+        connectingID = device.id
+        autoReconnectID = device.id
         connectionState = .connecting(device.displayName)
         latestReading = nil
         latestWeightKg = nil
@@ -137,6 +174,7 @@ final class BluetoothScaleManager: NSObject {
             central?.cancelPeripheralConnection(peripheral)
         }
         peripheral = nil
+        connectingID = nil
         teardownAFU()
         connectionState = .idle
         appendLog("已断开连接")
@@ -161,10 +199,30 @@ final class BluetoothScaleManager: NSObject {
     private func appendLog(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        log.append("[\(formatter.string(from: .now))] \(message)")
+        let line = "[\(formatter.string(from: .now))] \(message)"
+        log.append(line)
         if log.count > 400 {
             log.removeFirst(log.count - 400)
         }
+        // Mirror to a file inside the app container so the log can be pulled off the
+        // phone without the user copying it by hand (see 安装到iPhone.md).
+        appendToLogFile(line)
+    }
+
+    /// Appends one line to Documents/scale-log.txt, rotating it when it grows past ~1 MB.
+    private func appendToLogFile(_ line: String) {
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let url = documents.appendingPathComponent("scale-log.txt")
+        let data = Data((line + "\n").utf8)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            if (try? handle.seekToEnd()) != nil, (try? handle.write(contentsOf: data)) != nil {
+                return
+            }
+        }
+        try? data.write(to: url, options: .atomic)
     }
 
     private func advertisement(from data: [String: Any], name: String, rssi: Int) -> ScaleAdvertisement {
@@ -225,19 +283,34 @@ final class BluetoothScaleManager: NSObject {
         activeSupport?.driverID == AfuB1Driver.identifier
     }
 
+    /// The advertisement often arrives without the service list (and sometimes without a
+    /// name), so the GATT tree is the authoritative signal. Promote the connection to the
+    /// AFU driver as soon as the vendor service shows up.
+    private func adoptAFUIfVendorServicePresent(_ services: [CBService]) {
+        guard !isAFUDevice else { return }
+        let hasVendor = services.contains { service in
+            let uuid = service.uuid.uuidString.uppercased()
+            return uuid == AfuB1.writeServiceUUID.uppercased() || uuid == "FC50"
+        }
+        guard hasVendor else { return }
+        activeSupport = AfuB1Driver().support(
+            for: ScaleAdvertisement(name: "AFU", serviceUUIDs: ["FC50"])
+        )
+        appendLog("按 GATT 服务识别为薄荷 B1 / AFU 私有协议")
+    }
+
     private func startAFUSessionIfPossible() {
         guard afuSession == nil else { return }
         guard let characteristic = afuWriteCharacteristic else {
             appendLog("未找到 AFU 写入特征，无法启动会话")
             return
         }
-        guard !developerMode else {
-            appendLog("调试模式：不启动 AFU 会话，仅记录原始数据")
-            return
-        }
         guard let info = userInfo else {
             appendLog("缺少用户资料，无法启动 AFU 体成分会话")
             return
+        }
+        if developerMode {
+            appendLog("开发者模式：会话照常启动，同时记录全部原始字节")
         }
 
         let target = info.goalWeightKg.flatMap { $0 > 0 ? $0 : nil } ?? 60
@@ -251,18 +324,60 @@ final class BluetoothScaleManager: NSObject {
             send: { [weak self] data in self?.writeAFU(data) },
             onReading: { [weak self] reading in self?.publish(reading) },
             onFinish: { [weak self] in
-                self?.appendLog("AFU 会话结束，断开连接")
-                self?.disconnect()
+                self?.sessionDidFinish()
             },
             log: { [weak self] message in self?.appendLog("AFU: \(message)") }
         )
         afuSession = session
+        afuFrameSeen = false
         appendLog("已启动 AFU 会话（写入特征 \(characteristic.uuid.uuidString)）")
         session.start()
+        armAFUWatchdog()
+    }
+
+    /// A completed weigh does not end the connection: the scale stays paired and a fresh
+    /// session starts, so the next step-on is measured without a reconnect in between.
+    private func sessionDidFinish() {
+        afuSession = nil
+        guard peripheral != nil, connectionState.isConnected else {
+            appendLog("AFU 会话结束，断开连接")
+            disconnect()
+            return
+        }
+        appendLog("本次称重完成，保持连接；再踩一次秤即可测下一次")
+        // Let the scale settle before the next handshake, so it is not talked over.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.connectionState.isConnected else { return }
+            self.startAFUSessionIfPossible()
+        }
+    }
+
+    /// If the scale never answers the handshake, retry once and then say so instead of
+    /// sitting silent.
+    private func armAFUWatchdog(attempt: Int = 1) {
+        afuWatchdog?.invalidate()
+        let delay: TimeInterval = attempt == 1 ? 6 : 12
+        let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, let session = self.afuSession, !self.afuFrameSeen else { return }
+            if attempt == 1 {
+                self.appendLog("秤没有回包，重发一次握手")
+                session.retryHandshake()
+                self.armAFUWatchdog(attempt: 2)
+            } else {
+                self.appendLog("⚠️ 一直没收到秤的任何回包：确认踩上秤唤醒它；把这份日志发我就能定位")
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        afuWatchdog = timer
     }
 
     private func writeAFU(_ data: Data) {
-        guard let peripheral, let characteristic = afuWriteCharacteristic else { return }
+        guard let peripheral, let characteristic = afuWriteCharacteristic else {
+            appendLog("⚠️ 没有可写的 AFU 特征，丢弃一帧")
+            return
+        }
+        // Acknowledged writes pace the handshake for us (four frames go out at once and
+        // the scale's UART drops bursts), so prefer them when the characteristic allows.
         let type: CBCharacteristicWriteType = characteristic.properties.contains(.write)
             ? .withResponse
             : .withoutResponse
@@ -270,7 +385,28 @@ final class BluetoothScaleManager: NSObject {
         appendLog("→ AFU \(data.hexPreview)")
     }
 
+    /// Cuts one notification payload into 20-byte AFU frames, tolerating coalesced or
+    /// padded packets.
+    private static func afuFrames(in data: Data) -> [Data] {
+        let bytes = [UInt8](data)
+        guard bytes.count >= AfuB1.frameSize else { return [] }
+        var frames: [Data] = []
+        var index = 0
+        while index + AfuB1.frameSize <= bytes.count {
+            if bytes[index] == 0xAF, bytes[index + 1] == 0x45 {
+                frames.append(Data(bytes[index..<(index + AfuB1.frameSize)]))
+                index += AfuB1.frameSize
+            } else {
+                index += 1
+            }
+        }
+        return frames
+    }
+
     private func teardownAFU() {
+        afuWatchdog?.invalidate()
+        afuWatchdog = nil
+        afuFrameSeen = false
         afuSession = nil
         afuWriteCharacteristic = nil
         afuPendingServiceCount = 0
@@ -326,9 +462,29 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         } else if developerMode || match != nil || !name.isEmpty {
             devices.append(entry)
         }
+
+        maybeAutoReconnect(peripheral: peripheral, entry: entry)
+    }
+
+    /// Reconnects to the remembered scale as soon as it shows up again.
+    private func maybeAutoReconnect(peripheral: CBPeripheral, entry: DiscoveredScale) {
+        guard autoReconnectEnabled,
+              peripheral.state == .disconnected,
+              connectingID == nil,
+              connectionState.isConnected == false,
+              Date() >= (autoReconnectSuppressedUntil ?? .distantPast),
+              let target = autoReconnectID,
+              target == entry.id
+        else { return }
+        // Only auto-connect when this really is the AFU scale (or a driver claims it),
+        // so a name-only match never yanks the phone into a bogus connection.
+        guard entry.support != nil || !entry.serviceUUIDs.isEmpty else { return }
+        appendLog("检测到上次连接的秤，自动连接…")
+        connect(entry)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connectingID = nil
         connectionState = .connected(peripheral.name ?? "设备")
         appendLog("已连接 \(peripheral.name ?? peripheral.identifier.uuidString)，正在发现服务…")
         peripheral.discoverServices(nil)
@@ -339,6 +495,9 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         didFailToConnect peripheral: CBPeripheral,
         error: Error?
     ) {
+        connectingID = nil
+        // Back off so a device that keeps failing is not retried on every advertisement.
+        autoReconnectSuppressedUntil = Date().addingTimeInterval(30)
         connectionState = .failed(error?.localizedDescription ?? "未知错误")
         appendLog("连接失败：\(error?.localizedDescription ?? "未知错误")")
         teardownAFU()
@@ -349,9 +508,23 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        connectingID = nil
+        // A session ends by disconnecting on purpose; keep the scale from being grabbed
+        // again immediately, but allow the next weigh to reconnect.
+        autoReconnectSuppressedUntil = Date().addingTimeInterval(20)
         connectionState = .idle
         appendLog("设备已断开" + (error.map { "：\($0.localizedDescription)" } ?? ""))
         teardownAFU()
+        resumeScanForAutoReconnect()
+    }
+
+    /// Connecting stops the scan, so without this the scale could never be spotted again
+    /// after the first weigh — that is exactly why it looked like it "never auto-connects".
+    private func resumeScanForAutoReconnect() {
+        guard autoReconnectEnabled, bluetoothState == .poweredOn else { return }
+        guard autoReconnectID != nil else { return }
+        beginScan()
+        appendLog("继续扫描，踩一下秤就会自动重连")
     }
 }
 
@@ -369,21 +542,23 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
             appendLog("  • \(service.uuid.uuidString) \(Self.serviceName(service.uuid))")
         }
 
+        adoptAFUIfVendorServicePresent(services)
+
+        // The AFU scale hides its write characteristic in a vendor service, so walk
+        // every service it exposes; otherwise only the standard scale services matter.
+        let afu = isAFUDevice
+        if afu {
+            afuPendingServiceCount = services.count
+            appendLog("AFU 设备：发现 \(services.count) 个服务，开始枚举特征")
+        }
         for service in services {
-            let relevant = Self.isScaleService(service.uuid)
-            if developerMode || relevant {
+            if afu || developerMode || Self.isScaleService(service.uuid) {
                 peripheral.discoverCharacteristics(nil, for: service)
             }
         }
-
-        // The AFU scale hides its write characteristic in a vendor service, so walk
-        // every service it exposes.
-        if isAFUDevice {
-            afuPendingServiceCount = services.count
-            appendLog("AFU 设备：发现 \(services.count) 个服务，开始枚举特征")
-            for service in services where !(developerMode || Self.isScaleService(service.uuid)) {
-                peripheral.discoverCharacteristics(nil, for: service)
-            }
+        if afu, services.isEmpty {
+            afuPendingServiceCount = 0
+            startAFUSessionIfPossible()
         }
     }
 
@@ -446,6 +621,8 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
 
             let canNotify = characteristic.properties.contains(.notify)
                 || characteristic.properties.contains(.indicate)
+            // Standard scale services already subscribed above; everything else on an
+            // AFU device is a candidate data stream.
             if canNotify, !Self.isScaleService(service.uuid) {
                 peripheral.setNotifyValue(true, for: characteristic)
                 appendLog("已订阅 AFU 数据 \(characteristic.uuid.uuidString)")
@@ -463,16 +640,26 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
 
         afuPendingServiceCount = max(0, afuPendingServiceCount - 1)
         if afuPendingServiceCount == 0 {
-            if afuWriteCharacteristic == nil {
-                // Last resort: any writable characteristic on the device.
-                afuWriteCharacteristic = (peripheral.services ?? [])
-                    .flatMap { $0.characteristics ?? [] }
-                    .first { $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse) }
-                if let characteristic = afuWriteCharacteristic {
-                    appendLog("回退到通用写入特征 \(characteristic.uuid.uuidString)")
-                }
-            }
+            resolveAFUWriteCharacteristic(peripheral)
             startAFUSessionIfPossible()
+        }
+    }
+
+    /// Picks the characteristic the scale listens on. The vendor UUID is preferred; if the
+    /// device exposes a different vendor layout, fall back to any writable characteristic
+    /// outside the standard scale services, then to anything writable at all.
+    private func resolveAFUWriteCharacteristic(_ peripheral: CBPeripheral) {
+        guard afuWriteCharacteristic == nil else { return }
+        let all = (peripheral.services ?? []).flatMap { $0.characteristics ?? [] }
+        let writable = all.filter {
+            $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse)
+        }
+        let nonStandard = writable.first {
+            !Self.isScaleService($0.service?.uuid ?? CBUUID())
+        }
+        if let characteristic = nonStandard ?? writable.first {
+            afuWriteCharacteristic = characteristic
+            appendLog("回退到写入特征 \(characteristic.uuid.uuidString)")
         }
     }
 
@@ -488,10 +675,25 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
         guard let data = characteristic.value else { return }
         appendLog("← \(characteristic.uuid.uuidString) \(data.hexPreview)")
 
-        if let session = afuSession, data.count == AfuB1.frameSize,
+        if let session = afuSession {
+            // Frames are 20 bytes, but iOS may coalesce or split notifications, so look
+            // for the 0xAF 0x45 header anywhere in the payload instead of demanding an
+            // exact-length packet.
+            var handled = false
+            for frame in Self.afuFrames(in: data) {
+                afuFrameSeen = true
+                handled = true
+                session.handle(frame)
+            }
+            if handled { return }
+        }
+
+        // Safety net: the scale is talking but no session is running (a previous one just
+        // ended, or startup raced the connection). Start one so this weigh is not lost.
+        if afuSession == nil, isAFUDevice,
            data.first == 0xAF, data.dropFirst().first == 0x45 {
-            session.handle(data)
-            return
+            appendLog("收到秤的数据但没有进行中的会话，重新启动会话")
+            startAFUSessionIfPossible()
         }
 
         switch characteristic.uuid {
@@ -510,6 +712,26 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
             }
         default:
             break
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateNotificationStateFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        if let error {
+            appendLog("⚠️ 订阅 \(characteristic.uuid.uuidString) 失败：\(error.localizedDescription)")
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didWriteValueFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        if let error {
+            appendLog("⚠️ 写入 \(characteristic.uuid.uuidString) 失败：\(error.localizedDescription)")
         }
     }
 

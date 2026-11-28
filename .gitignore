@@ -3,6 +3,7 @@
 
 # Xcode
 build/
+build-sim/
 DerivedData/
 *.xcuserstate
 xcuserdata/

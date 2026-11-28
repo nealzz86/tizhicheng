@@ -5,7 +5,7 @@ openScale 的 iOS 原生重写版本，使用 **SwiftUI + SwiftData + CoreBlueto
 
 当前是第一版 **核心 MVP**：手动记录 + 图表 + 多用户 + HealthKit + 备份导入导出 + 标准蓝牙体重秤。
 
-当前版本 **1.0.0 (build 1)**。装到 iPhone 的详细步骤见 [安装到iPhone.md](安装到iPhone.md)。
+当前版本 **1.8.3 (build 12)**。装到 iPhone 的详细步骤见 [安装到iPhone.md](安装到iPhone.md)。
 
 ## 已实现
 
@@ -18,6 +18,7 @@ openScale 的 iOS 原生重写版本，使用 **SwiftUI + SwiftData + CoreBlueto
 | 健康 | 写入 HealthKit：体重、体脂率、BMI、去脂体重、腰围；保存记录时可自动写入 |
 | 数据 | JSON 备份（全部用户）导出/导入、CSV 导出/导入（按用户），重复数据自动跳过 |
 | 蓝牙 | CoreBluetooth 扫描/连接；支持标准蓝牙体重秤协议（Weight Scale 0x181D / Body Composition 0x181B）和薄荷 B1 / AFU-BH-TZ-B1 私有协议；实时读数并可保存为记录；开发者模式可查看完整 GATT 树与原始数据、复制调试日志 |
+| 称重弹窗 | 踩上秤自动弹出一张居中卡片：进度环实时体重、自动连接测量保存（真机实测踩上去到出结果 8 秒）、3 秒自动关闭并回到摘要页；摘要页秤图标 / 设置页也可手动打开 |
 
 ## 目录结构
 
@@ -34,7 +35,7 @@ openScale-ios/
 │   │   ├── ScaleAdvertisement.swift
 │   │   ├── ScaleDriver.swift      # 驱动协议、读数、字节解析工具
 │   │   └── Drivers/StandardWeightScaleDriver.swift
-│   └── Tests/OpenScaleCoreTests/  # 58 个单元测试
+│   └── Tests/OpenScaleCoreTests/  # 59 个单元测试
 └── OpenScale/                     # iOS App
     ├── OpenScaleApp.swift         # 入口 + Tab 根视图
     ├── Models/Models.swift        # SwiftData 模型

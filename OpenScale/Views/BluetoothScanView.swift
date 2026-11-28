@@ -11,9 +11,11 @@ struct BluetoothScanView: View {
     @AppStorage("developerMode") private var developerMode = false
     @AppStorage("healthKitAutoSync") private var autoSyncHealthKit = false
 
-    @State private var manager = BluetoothScaleManager()
+    @State private var session = ScaleSession.shared
     @State private var savedMessage = ""
     @State private var showSaved = false
+
+    private var manager: BluetoothScaleManager { session.manager }
 
     private var sortedDevices: [DiscoveredScale] {
         manager.devices.sorted { lhs, rhs in
@@ -112,7 +114,6 @@ struct BluetoothScanView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("完成") {
-                        manager.stopScan()
                         dismiss()
                     }
                 }
@@ -130,23 +131,26 @@ struct BluetoothScanView: View {
             }
             .onAppear {
                 manager.developerMode = developerMode
-                manager.userInfo = ScaleUserInfo(
-                    ageYears: user.ageYears,
-                    isMale: user.gender == .male,
-                    heightCm: user.heightCm,
-                    goalWeightKg: user.goalWeightKg
-                )
+                // This screen shows devices and readings itself, so the weigh-in popup
+                // stays out of the way while it is up.
+                session.autoPopupSuppressed = true
+                session.configure(user: user)
                 manager.onReading = { reading in
                     autoImport(reading)
                 }
-                manager.startScan()
+                session.listen()
             }
             .onDisappear {
-                manager.onReading = nil
-                manager.stopScan()
-                if manager.connectionState.isConnected {
-                    manager.disconnect()
+                // Hand readings back to the app-wide handler so the weigh-in popup and
+                // auto-save keep working after leaving this screen.
+                session.autoPopupSuppressed = false
+                manager.onReading = { reading in
+                    session.handle(reading, user: user, context: context)
                 }
+                // Connecting or tapping 停止 above stopped the scan; pick it back up so the
+                // next step-on is noticed, and show the popup if a weigh is already live.
+                session.listen()
+                session.raisePopupIfNeeded()
             }
             .onChange(of: developerMode) { _, value in
                 manager.developerMode = value
@@ -259,7 +263,10 @@ struct BluetoothScanView: View {
     /// Saves final readings (live weigh, committed record, drained history) unless an
     /// equivalent record already exists, so re-connecting does not duplicate history.
     private func autoImport(_ reading: ScaleReading) {
-        guard reading.isFinal, let weight = reading.weightKg, weight > 0 else { return }
+        guard reading.isFinal, let weight = reading.weightKg, weight > 0 else {
+            manager.note("自动导入：读数不是最终值或无体重，跳过")
+            return
+        }
         let date = reading.timestamp ?? .now
         guard !recordExists(weightKg: weight, date: date) else {
             manager.note("自动导入：已有相同记录，跳过")
@@ -272,8 +279,13 @@ struct BluetoothScanView: View {
             gender: user.gender
         )
         context.insert(MeasurementRecord(sample: sample, userID: user.id))
-        try? context.save()
-        manager.note("自动导入：\(Fmt.weight(weight, unit: user.weightUnit)) · \(Fmt.dateTime(date))")
+        do {
+            try context.save()
+            manager.note("自动导入：\(Fmt.weight(weight, unit: user.weightUnit)) · \(Fmt.dateTime(date))")
+        } catch {
+            manager.note("⚠️ 保存失败：\(error.localizedDescription)")
+            return
+        }
         if autoSyncHealthKit {
             Task { await HealthKitService.shared.save(sample, heightCm: user.heightCm) }
         }

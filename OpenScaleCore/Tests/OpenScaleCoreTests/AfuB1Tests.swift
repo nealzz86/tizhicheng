@@ -274,7 +274,20 @@ final class AfuB1Tests: XCTestCase {
     func testDriverIgnoresStandardScales() {
         let driver = AfuB1Driver()
         XCTAssertNil(driver.support(for: ScaleAdvertisement(name: "QN-Scale", serviceUUIDs: ["181D"])))
-        XCTAssertNil(driver.support(for: ScaleAdvertisement(name: "AFU-BH-TZ-B1", serviceUUIDs: ["181D"])))
+        // iOS often reports an advertisement without its service list, so the name alone
+        // has to be enough for an AFU scale.
+        XCTAssertEqual(
+            driver.support(for: ScaleAdvertisement(name: "AFU-BH-TZ-B1", serviceUUIDs: ["181D"]))?.driverID,
+            AfuB1Driver.identifier
+        )
+    }
+
+    func testDriverClaimsByVendorServiceWithoutName() {
+        let driver = AfuB1Driver()
+        XCTAssertEqual(
+            driver.support(for: ScaleAdvertisement(name: "", serviceUUIDs: [AfuB1.writeServiceUUID]))?.driverID,
+            AfuB1Driver.identifier
+        )
     }
 
     func testRegistryPrefersAFUDriver() {

@@ -118,6 +118,11 @@ struct SettingsView: View {
 
             Section {
                 Button {
+                    ScaleSession.shared.presentManually()
+                } label: {
+                    Label("称重", systemImage: "scalemass")
+                }
+                Button {
                     showScanner = true
                 } label: {
                     Label("扫描蓝牙秤", systemImage: "dot.radiowaves.left.and.right")
@@ -126,7 +131,7 @@ struct SettingsView: View {
             } header: {
                 Text("蓝牙秤")
             } footer: {
-                Text("支持标准蓝牙体重秤协议（0x181D）。其它品牌需要对应驱动；开发者模式可以查看秤广播的原始服务与数据，便于适配。")
+                Text("「称重」是大字号实时体重界面，测完自动保存。「扫描蓝牙秤」可以看设备列表、手动连接和查看 GATT 服务。支持标准蓝牙体重秤协议（0x181D）和薄荷 B1 / AFU 私有协议；其它品牌需要对应驱动。")
             }
 
             Section("关于") {

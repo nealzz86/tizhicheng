@@ -64,6 +64,11 @@ struct DashboardView: View {
             ToolbarItem(placement: .topBarLeading) { userMenu }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
+                    ScaleSession.shared.presentManually()
+                } label: {
+                    Image(systemName: "scalemass")
+                }
+                Button {
                     showScanner = true
                 } label: {
                     Image(systemName: "dot.radiowaves.left.and.right")

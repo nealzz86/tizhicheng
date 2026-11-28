@@ -13,6 +13,7 @@ public enum AfuB1 {
     /// Service advertised by the scale during scanning.
     public static let advertisedService = "FC50"
     /// GATT service / characteristic used to write commands.
+    public static let vendorServicePrefix = "AF000000"
     public static let writeServiceUUID = "AF000000-9F2D-4C8A-8D6F-6A7B45F90000"
     public static let writeCharacteristicUUID = "AF000002-9F2D-4C8A-8D6F-6A7B45F90000"
 
@@ -521,7 +522,13 @@ public struct AfuB1Driver: ScaleDriver {
 
     public func support(for advertisement: ScaleAdvertisement) -> ScaleDeviceSupport? {
         let name = advertisement.name.uppercased()
-        guard name.contains("AFU"), advertisement.hasService(0xFC50) else { return nil }
+        // iOS frequently hands us an advertisement without the service list, so the
+        // name alone has to be enough here; the GATT tree is checked again right after
+        // connecting (see `BluetoothScaleManager.didDiscoverServices`).
+        let hasVendorService = advertisement.normalizedServiceUUIDs.contains { uuid in
+            uuid == "FC50" || uuid.hasPrefix(AfuB1.vendorServicePrefix)
+        }
+        guard name.contains("AFU") || hasVendorService else { return nil }
         return ScaleDeviceSupport(
             driverID: id,
             displayName: displayName,
