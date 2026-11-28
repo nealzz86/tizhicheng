@@ -23,3 +23,6 @@ dist/
 *.mobileprovision
 *.provisionprofile
 ExportOptions.plist
+
+# 本地安装笔记（含 Apple ID / UDID，不入库）
+安装到iPhone.md

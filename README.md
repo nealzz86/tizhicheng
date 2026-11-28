@@ -3,7 +3,7 @@
 openScale 的 iOS 衍生版本，使用 **SwiftUI + SwiftData + CoreBluetooth + HealthKit**。
 上游 Android 项目：[oliexdev/openScale](https://github.com/oliexdev/openScale)（GPL-3.0）。
 
-当前版本 **1.8.3 (build 12)**。装到 iPhone 的步骤见 [安装到iPhone.md](安装到iPhone.md)。
+当前版本 **1.8.3 (build 12)**。
 
 ## 功能
 
