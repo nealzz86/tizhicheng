@@ -1,6 +1,6 @@
-# openScale iOS（MVP）
+# 体脂秤
 
-openScale 的 iOS 原生重写版本，使用 **SwiftUI + SwiftData + CoreBluetooth + HealthKit**。
+openScale 的 iOS 衍生版本（原生重写），使用 **SwiftUI + SwiftData + CoreBluetooth + HealthKit**。
 上游 Android 项目：[oliexdev/openScale](https://github.com/oliexdev/openScale)（GPL-3.0）。
 
 当前是第一版 **核心 MVP**：手动记录 + 图表 + 多用户 + HealthKit + 备份导入导出 + 标准蓝牙体重秤。
@@ -23,7 +23,7 @@ openScale 的 iOS 原生重写版本，使用 **SwiftUI + SwiftData + CoreBlueto
 ## 目录结构
 
 ```
-openScale-ios/
+tizhicheng/
 ├── OpenScale.xcodeproj
 ├── OpenScaleCore/                 # 纯 Swift 逻辑包（可独立测试）
 │   ├── Sources/OpenScaleCore/
