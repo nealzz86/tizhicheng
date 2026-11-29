@@ -244,6 +244,70 @@ public enum SenssunBroadcast {
     }
 }
 
+extension SenssunBroadcast {
+    /// Body composition estimated from the broadcast weight alone.
+    ///
+    /// The advert carries a raw impedance code, but its conversion to ohms is unknown
+    /// for this family (the reference integration multiplies by an unverified 2.56), so
+    /// a BIA result would be invented precision. Everything here therefore comes from
+    /// the Deurenberg BMI equation, corrected towards Han Chinese values, plus the usual
+    /// lean-mass heuristics. Read it as an estimate: ±5 percentage points is normal
+    /// against a real BIA scale.
+    public struct EstimatedComposition: Equatable, Sendable {
+        public var bodyFatPercent: Double
+        public var bodyWaterPercent: Double
+        public var boneKg: Double
+        public var musclePercent: Double
+        public var visceralFat: Double
+    }
+
+    public static func estimateComposition(
+        weightKg: Double,
+        heightCm: Double,
+        ageYears: Int,
+        isMale: Bool
+    ) -> EstimatedComposition? {
+        guard weightKg >= 10, weightKg <= 300,
+              heightCm >= 90, heightCm <= 240,
+              (5...120).contains(ageYears) else { return nil }
+
+        let h = heightCm / 100
+        let bmi = weightKg / (h * h)
+        let male = isMale ? 1.0 : 0.0
+        let age = Double(ageYears)
+
+        // Deurenberg et al., Br J Nutr 1991;65:105 (standard error ~4 %). The equation
+        // was fitted on Dutch adults and under-reads Han Chinese: against densitometry
+        // in 205 Beijing Chinese it was 1.7 pp low for men and 0.8 pp low for women
+        // (Deurenberg et al., Asia Pac J Clin Nutr 2000;9:93–98, Table 3). The offset
+        // below is that measured bias, not a new fit; it is only reported for adults,
+        // so the under-16 branch keeps the published equation unchanged.
+        let hanOffset = ageYears < 16 ? 0 : (isMale ? 1.7 : 0.8)
+        let rawFat = (ageYears < 16
+            ? 1.51 * bmi - 0.70 * age - 3.6 * male + 1.4
+            : 1.20 * bmi + 0.23 * age - 10.8 * male - 5.4) + hanOffset
+        let fatPercent = min(max(rawFat, 3), 60)
+
+        let leanKg = weightKg * (1 - fatPercent / 100)
+        // Pace & Rathbun: water is 73.2 % of lean mass, expressed against total weight.
+        let waterPercent = 73.2 * leanKg / weightKg
+        // Bone is a fixed share of lean mass; muscle is what remains.
+        let boneKg = (isMale ? 0.0521 : 0.049) * leanKg
+        let muscleKg = leanKg - boneKg
+        let musclePercent = muscleKg / weightKg * 100
+        let visceralFat = min(max(1.5 * (bmi - 22) + 0.1 * age + 2 * male, 1), 30)
+
+        func tenth(_ value: Double) -> Double { (value * 10).rounded() / 10 }
+        return EstimatedComposition(
+            bodyFatPercent: tenth(fatPercent),
+            bodyWaterPercent: tenth(waterPercent),
+            boneKg: tenth(boneKg),
+            musclePercent: tenth(musclePercent),
+            visceralFat: tenth(visceralFat)
+        )
+    }
+}
+
 /// Driver that claims 香山 (SENSSUN) body-composition scales.
 public struct SenssunDriver: ScaleDriver {
     public static let identifier = "senssun"

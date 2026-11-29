@@ -628,12 +628,27 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
 
         if reading.isStable {
             broadcastFinished = true
-            appendLog("香山广播：体重稳定 \(String(format: "%.2f", reading.weightKg)) kg")
-            publish(ScaleReading(
-                weightKg: reading.weightKg,
-                timestamp: .now,
-                isFinal: true
-            ))
+            var final = ScaleReading(weightKg: reading.weightKg, timestamp: .now, isFinal: true)
+            // The advert only carries weight; fill the rest from the profile so the
+            // record is not a bare number. `BluetoothScanView` says these are estimates.
+            if let info = userInfo,
+               let composition = SenssunBroadcast.estimateComposition(
+                   weightKg: reading.weightKg,
+                   heightCm: info.heightCm,
+                   ageYears: info.ageYears,
+                   isMale: info.isMale
+               ) {
+                final.bodyFatPercent = composition.bodyFatPercent
+                final.bodyWaterPercent = composition.bodyWaterPercent
+                final.boneKg = composition.boneKg
+                final.musclePercent = composition.musclePercent
+                final.visceralFat = composition.visceralFat
+                appendLog("香山广播：体重稳定 \(String(format: "%.2f", reading.weightKg)) kg"
+                    + "，体脂估算 \(String(format: "%.1f", composition.bodyFatPercent))%")
+            } else {
+                appendLog("香山广播：体重稳定 \(String(format: "%.2f", reading.weightKg)) kg")
+            }
+            publish(final)
         } else if reading.weightKg > 1 {
             publish(ScaleReading(weightKg: reading.weightKg, timestamp: .now, isFinal: false))
         }

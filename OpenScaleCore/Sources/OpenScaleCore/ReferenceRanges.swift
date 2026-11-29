@@ -134,15 +134,12 @@ extension Metrics {
 
         switch type {
         case .bodyFat:
-            let (normal, elevated): (ClosedRange<Double>, ClosedRange<Double>)
-            switch (male, profile.ageYears) {
-            case (true, ..<40): (normal, elevated) = (8...20, 20...25)
-            case (true, 40..<60): (normal, elevated) = (11...22, 22...28)
-            case (true, _): (normal, elevated) = (13...25, 25...30)
-            case (false, ..<40): (normal, elevated) = (21...33, 33...39)
-            case (false, 40..<60): (normal, elevated) = (23...34, 34...40)
-            case (false, _): (normal, elevated) = (24...36, 36...42)
-            }
+            // 肥胖症基层诊疗指南（2019年），中华全科医师杂志 2020;19(2):95–101：
+            // 正常成年男性体脂 10 %–20 %、女性 15 %–25 %；男性 >25 %、女性 >30 %
+            // 可考虑肥胖。正常上限与肥胖界值之间按「偏高」显示。这套界值不分年龄，
+            // 也适用于 18 岁以下仅是沿用成人标准，儿童青少年另有参考值。
+            let (normal, elevated): (ClosedRange<Double>, ClosedRange<Double>) =
+                male ? (10...20, 20...25) : (15...25, 25...30)
             return classify(value, normal: normal, elevated: elevated)
 
         case .subcutaneousFat:

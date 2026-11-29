@@ -92,15 +92,23 @@ final class ReferenceAndRatioTests: XCTestCase {
         XCTAssertEqual(Metrics.status(for: .bmi, value: 30, profile: male40)?.level, .high)
     }
 
-    func testBodyFatBySexAndAge() {
+    /// Bands follow 肥胖症基层诊疗指南（2019年）: normal is 10–20 % for men and
+    /// 15–25 % for women, obesity starts above 25 % / 30 %.
+    func testBodyFatUsesChineseGuidelineBands() {
         XCTAssertEqual(Metrics.status(for: .bodyFat, value: 15, profile: male40), .normal)
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 8, profile: male40), .low)
         XCTAssertEqual(Metrics.status(for: .bodyFat, value: 22, profile: male40), .elevated)
         XCTAssertEqual(Metrics.status(for: .bodyFat, value: 30, profile: male40), .high)
-        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 15, profile: female40), .low)
-        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 28, profile: female40), .normal)
 
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 12, profile: female40), .low)
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 20, profile: female40), .normal)
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 28, profile: female40), .elevated)
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 32, profile: female40), .high)
+
+        // The Chinese bands do not change with age: 20 % is the upper edge for a man.
         let male60 = MetricReferenceProfile(gender: .male, ageYears: 65)
         XCTAssertEqual(Metrics.status(for: .bodyFat, value: 20, profile: male60), .normal)
+        XCTAssertEqual(Metrics.status(for: .bodyFat, value: 24, profile: male60), .elevated)
     }
 
     func testOneSidedMetricsDoNotFlagTheHealthySide() {
@@ -330,8 +338,107 @@ final class ReferenceAndRatioTests: XCTestCase {
         XCTAssertNil(SenssunDriver().support(for: advertisement))
     }
 
+    /// Every advertisement that produced a fake record on 2026-11-29 11:06–11:07.
+    /// The old decoder accepted any payload whose bytes 12–13 read 1…400 kg and called
+    /// byte 16 "stable" whenever it was not 0x01, so a TV remote and a nearby appliance
+    /// became 2.77 / 123.55 / 5.11 kg weigh-ins.
+    func testRejectsEveryCapturedFalsePositive() {
+        let payloads = [
+            "8f 03 2d 11 34 64 6f 64 10 30 41 a2 01 15 26 29 66 73 57 01 03 02",
+            "a8 06 01 33 31 30 41 31 32 38 30 43 41 30 33 32 39",
+            "2d 01 13 00 01 27 82 00 00 00 00 40 01 ff fd d3 85 00 00"
+        ]
+        for payload in payloads {
+            XCTAssertNil(
+                SenssunBroadcast.decode(manufacturerData: hex(payload)),
+                "should not decode \(payload)"
+            )
+        }
+    }
+
+    /// A named device is never claimed by its data, even when the bytes happen to line up.
+    /// "midea" is an appliance near the phone, not a scale.
+    func testNamedNonScaleDeviceIsNeverClaimed() {
+        let advertisement = ScaleAdvertisement(
+            name: "midea",
+            serviceUUIDs: [],
+            manufacturerData: hex("a8 06 01 33 31 30 41 31 32 38 30 43 41 30 33 32 39"),
+            rssi: -55
+        )
+        XCTAssertNil(SenssunDriver().support(for: advertisement))
+    }
+
+    func testRealIF_B7FrameStillDecodes() {
+        // Captured on the phone at 11:11 while standing on the scale: company ID 00 01,
+        // 0x19E1 = 6625 hundredths = 66.25 kg, status 0x01 (settling).
+        let captured = hex("00 01 02 03 11 18 7a 93 d3 4d 86 02 19 e1 00 00 01 17 14")
+        let reading = SenssunBroadcast.decode(manufacturerData: captured)
+        XCTAssertEqual(reading?.weightKg, 66.25)
+        XCTAssertEqual(reading?.isStable, false)
+        XCTAssertEqual(reading?.impedanceCode, nil)
+    }
+
     func testDriverKeepsGATTModeForSenssunFat() {
         let advertisement = ScaleAdvertisement(name: "SENSSUN FAT", serviceUUIDs: [], manufacturerData: nil, rssi: -60)
         XCTAssertEqual(SenssunDriver().support(for: advertisement)?.linkMode, .gatt)
+    }
+
+    // MARK: - 香山广播的体成分估算
+
+    func testEstimatesCompositionFromWeightAndProfile() {
+        let estimate = SenssunBroadcast.estimateComposition(
+            weightKg: 68.9,
+            heightCm: 175,
+            ageYears: 40,
+            isMale: true
+        )
+        // 1.20 * 22.50 + 0.23 * 40 - 10.8 - 5.4 = 20.0, plus the 1.7 pp Han offset.
+        XCTAssertEqual(estimate?.bodyFatPercent ?? 0, 21.7, accuracy: 0.15)
+        XCTAssertEqual(estimate?.bodyWaterPercent ?? 0, 57.3, accuracy: 0.15)
+        XCTAssertEqual(estimate?.boneKg ?? 0, 2.8, accuracy: 0.1)
+        XCTAssertEqual(estimate?.musclePercent ?? 0, 74.2, accuracy: 0.2)
+        XCTAssertEqual(estimate?.visceralFat ?? 0, 6.7, accuracy: 0.2)
+    }
+
+    func testCompositionEstimateUsesFemaleEquation() {
+        let estimate = SenssunBroadcast.estimateComposition(
+            weightKg: 60,
+            heightCm: 165,
+            ageYears: 30,
+            isMale: false
+        )
+        // 1.20 * 22.04 + 0.23 * 30 - 5.4 = 27.95, plus the 0.8 pp Han offset.
+        XCTAssertEqual(estimate?.bodyFatPercent ?? 0, 28.7, accuracy: 0.15)
+    }
+
+    func testCompositionEstimateKeepsChildEquationUncorrected() {
+        // The Beijing offset was measured in adults, so under 16 keeps the published
+        // child equation: 1.51 * 17.78 - 0.70 * 12 - 3.6 + 1.4 = 16.2.
+        let estimate = SenssunBroadcast.estimateComposition(
+            weightKg: 40,
+            heightCm: 150,
+            ageYears: 12,
+            isMale: true
+        )
+        XCTAssertEqual(estimate?.bodyFatPercent ?? 0, 16.2, accuracy: 0.15)
+    }
+
+    func testCompositionEstimateRejectsMissingProfile() {
+        XCTAssertNil(SenssunBroadcast.estimateComposition(weightKg: 68, heightCm: 0, ageYears: 40, isMale: true))
+        XCTAssertNil(SenssunBroadcast.estimateComposition(weightKg: 0, heightCm: 175, ageYears: 40, isMale: true))
+        XCTAssertNil(SenssunBroadcast.estimateComposition(weightKg: 68, heightCm: 175, ageYears: 0, isMale: true))
+    }
+
+    func testCompositionEstimateClampsExtremes() {
+        let estimate = SenssunBroadcast.estimateComposition(
+            weightKg: 200,
+            heightCm: 150,
+            ageYears: 70,
+            isMale: false
+        )
+        XCTAssertNotNil(estimate)
+        XCTAssertLessThanOrEqual(estimate?.bodyFatPercent ?? 0, 60)
+        XCTAssertGreaterThanOrEqual(estimate?.visceralFat ?? 0, 1)
+        XCTAssertLessThanOrEqual(estimate?.visceralFat ?? 0, 30)
     }
 }
