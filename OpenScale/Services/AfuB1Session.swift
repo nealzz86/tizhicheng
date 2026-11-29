@@ -40,6 +40,10 @@ final class AfuB1Session {
         static let recordGraceWithoutImpedance: TimeInterval = 6.0
         static let freshRecordWindow: TimeInterval = 600
         static let freshWeightToleranceG = 1000
+        /// Nothing this app measures weighs less than this. The scale keeps streaming
+        /// after the user steps off (0.8 → 0.2 → 0.1 kg), and that leftover can sit
+        /// still long enough to look "stable" — it once saved a 0.1 kg record.
+        static let minimumPlausibleWeightG = 5000
         static let scaleUserSlot = 1
     }
 
@@ -438,7 +442,12 @@ final class AfuB1Session {
     // MARK: - Publishing
 
     private func publish(weightKg: Double, impedanceOhm: Double?, timestamp: Date?) {
-        guard weightKg > 0 else { return }
+        // Stepping off the scale leaves a few hundred grams of residual reading; that is
+        // not a person, and letting it through stores a fake 0.1 kg weigh-in.
+        guard Double(Int((weightKg * 1000).rounded())) >= Double(Constants.minimumPlausibleWeightG) else {
+            logLine(String(format: "忽略 %.3f kg 的残留读数（低于 %.1f kg）", weightKg, Double(Constants.minimumPlausibleWeightG) / 1000))
+            return
+        }
 
         var reading = ScaleReading(
             weightKg: weightKg,

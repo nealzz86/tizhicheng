@@ -5,7 +5,7 @@ openScale 的 iOS 衍生版本：用 SwiftUI 重写的体脂秤记录应用，�
 ![iOS](https://img.shields.io/badge/iOS-17.0%2B-black) ![Swift](https://img.shields.io/badge/Swift-5-orange) ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 技术栈：**SwiftUI · SwiftData · CoreBluetooth · Swift Charts · HealthKit**
-当前版本：**1.8.3 (build 12)**
+当前版本：**1.8.6 (build 15)**
 
 ## 功能
 
@@ -16,7 +16,7 @@ openScale 的 iOS 衍生版本：用 SwiftUI 重写的体脂秤记录应用，�
 | 计算 | BMI 及中国标准分级（WS/T 428-2013）、Mifflin-St Jeor 基础代谢、身体年龄、去脂体重、腰高比/腰臀比、率↔量互换、目标进度 |
 | 评价 | 每个指标按性别、年龄对照参考范围，标出偏低/正常/偏高/过高 |
 | 图表 | 7/30/90/365 天/全部区间趋势图，按分类切换指标，目标线，区间统计 |
-| 健康 | 写入 HealthKit：体重、体脂率、BMI、去脂体重、腰围；保存记录时自动同步 |
+| 健康 | 写入 HealthKit：体重、体脂率、BMI、去脂体重、腰围、基础代谢，以及档案里的身高；保存记录时自动同步，权限可跳转健康 App 修改（HealthKit 没有臀围类型） |
 | 数据 | JSON 备份（全部用户）与 CSV（按用户）导入导出，重复数据自动跳过 |
 | 蓝牙 | 标准蓝牙体重秤（0x181D / 0x181B）、薄荷 B1 和香山 SENSSUN 私有协议；开发者模式可查看 GATT 树和原始字节 |
 | 设备 | 设备管理：记住连过的秤，可重命名、删除，指定自动连接的默认设备 |

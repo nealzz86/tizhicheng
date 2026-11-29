@@ -23,6 +23,7 @@ struct SettingsView: View {
     /// so screenshots of them do not need manual tapping.
     @State private var showDeviceManagement = ProcessInfo.processInfo.arguments.contains("-devices")
     @State private var showMetricVisibility = ProcessInfo.processInfo.arguments.contains("-metrics")
+    @State private var showRecordCleanup = ProcessInfo.processInfo.arguments.contains("-cleanup")
 
     private static var versionText: String {
         let info = Bundle.main.infoDictionary
@@ -81,6 +82,18 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    DeviceManagementView(user: user)
+                } label: {
+                    Label("设备管理", systemImage: "hifispeaker.2")
+                }
+            } header: {
+                Text("设备")
+            } footer: {
+                Text("查看连接过的秤，重命名、删除，并选择哪台秤自动连接。")
+            }
+
+            Section {
                 ShareLink(item: jsonDocument, preview: SharePreview("体脂秤 JSON 备份")) {
                     Label("导出 JSON 备份（全部用户）", systemImage: "square.and.arrow.up")
                 }
@@ -92,6 +105,11 @@ struct SettingsView: View {
                 } label: {
                     Label("导入备份 / CSV", systemImage: "square.and.arrow.down")
                 }
+                NavigationLink {
+                    RecordCleanupView(user: user)
+                } label: {
+                    Label("清理记录", systemImage: "trash")
+                }
             } header: {
                 Text("数据")
             } footer: {
@@ -99,26 +117,27 @@ struct SettingsView: View {
             }
 
             Section {
-                if HealthKitService.shared.statusText.contains("未包含") {
+                if !HealthKitService.shared.isSupported {
                     Text("此构建未包含 HealthKit")
                         .foregroundStyle(.secondary)
                 } else {
                     Toggle("保存记录时写入 HealthKit", isOn: $autoSyncHealthKit)
-                    Button("请求 HealthKit 权限") {
-                        Task {
-                            await HealthKitService.shared.requestAuthorization()
-                            healthKitStatus = HealthKitService.shared.statusText
-                            if let error = HealthKitService.shared.lastError {
-                                healthKitStatus += "（\(error)）"
-                            }
+                    LabeledContent("状态", value: healthKitStatus)
+                    Button(healthKitStatus == "未请求授权" ? "请求 HealthKit 权限" : "重新检查权限") {
+                        Task { await refreshHealthKit(asking: healthKitStatus == "未请求授权") }
+                    }
+                    // iOS shows the permission sheet only once per type. After that the
+                    // answer can only be changed in the Health app, so point there.
+                    if healthKitStatus != "未请求授权" {
+                        Button("在「健康」里修改权限") {
+                            HealthKitService.shared.openHealthSettings()
                         }
                     }
-                    LabeledContent("状态", value: healthKitStatus)
                 }
             } header: {
                 Text("健康")
             } footer: {
-                Text("写入体重、体脂率、BMI、去脂体重和腰围（HealthKit 没有对应的类型）。HealthKit 只在真机上可用，模拟器会提示不支持。")
+                Text("写入体重、体脂率、BMI、去脂体重、腰围、基础代谢，以及用户档案里的身高。HealthKit 只在真机上可用，模拟器会提示不支持。")
             }
 
             Section {
@@ -132,16 +151,11 @@ struct SettingsView: View {
                 } label: {
                     Label("扫描蓝牙秤", systemImage: "dot.radiowaves.left.and.right")
                 }
-                NavigationLink {
-                    DeviceManagementView(user: user)
-                } label: {
-                    Label("设备管理", systemImage: "hifispeaker.2")
-                }
                 Toggle("开发者模式（显示全部 GATT 服务）", isOn: $developerMode)
             } header: {
                 Text("蓝牙秤")
             } footer: {
-                Text("「称重」是大字号实时体重界面，测完自动保存。「扫描蓝牙秤」可以看设备列表、手动连接和查看 GATT 服务。支持标准蓝牙体重秤协议（0x181D）、薄荷 B1 / AFU 私有协议和香山 SENSSUN 体脂秤；其它品牌需要对应驱动。")
+                Text("「称重」是大字号实时体重界面，测完自动保存。「扫描蓝牙秤」可以看设备列表、手动连接和查看 GATT 服务。支持标准蓝牙体重秤协议（0x181D）、薄荷 B1 / AFU 私有协议和香山 SENSSUN 体脂秤；其它品牌需要对应驱动。香山 IF_B7 只广播体重，体脂、水分、肌肉等是 App 按身高 / 年龄 / 性别估算的，不是秤实测。")
             }
 
             Section {
@@ -177,6 +191,9 @@ struct SettingsView: View {
         .navigationDestination(isPresented: $showMetricVisibility) {
             MetricVisibilityView()
         }
+        .navigationDestination(isPresented: $showRecordCleanup) {
+            RecordCleanupView(user: user)
+        }
         .sheet(isPresented: $showScanner) {
             BluetoothScanView(user: user)
         }
@@ -191,6 +208,30 @@ struct SettingsView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(importMessage)
+        }
+        .task {
+            await refreshHealthKit(asking: false)
+        }
+        .onChange(of: autoSyncHealthKit) { _, enabled in
+            // Turning sync on should also put the height that is already in the profile
+            // into the Health app; otherwise it would only arrive after the next edit.
+            guard enabled else { return }
+            let height = user.heightCm
+            Task { await HealthKitService.shared.saveHeight(height) }
+        }
+    }
+
+    /// Reads the current answer from iOS, asking for it only when the user explicitly
+    /// wants to grant access for the first time.
+    private func refreshHealthKit(asking: Bool) async {
+        if asking {
+            await HealthKitService.shared.requestAuthorization()
+        } else {
+            await HealthKitService.shared.refreshStatus()
+        }
+        healthKitStatus = HealthKitService.shared.statusText
+        if let error = HealthKitService.shared.lastError {
+            healthKitStatus += "（\(error)）"
         }
     }
 

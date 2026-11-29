@@ -17,6 +17,9 @@ final class SenssunSession {
         static let noCompositionGrace: TimeInterval = 6.0
         static let idleDelay: TimeInterval = 2.0
         static let idlePoll: TimeInterval = 0.25
+        /// Same floor as the AFU session: stepping off leaves a few hundred grams of
+        /// residual reading, and a still 0.1 kg once saved as a weigh-in.
+        static let minimumPlausibleWeightKg: Double = 5.0
     }
 
     private let user: ScaleUserInfo
@@ -103,7 +106,7 @@ final class SenssunSession {
     // MARK: - Publishing
 
     private func publishLive(_ weight: Double) {
-        guard weight > 0 else { return }
+        guard weight >= Constants.minimumPlausibleWeightKg else { return }
         onReading(ScaleReading(weightKg: weight, timestamp: .now, isFinal: false))
     }
 
@@ -131,7 +134,12 @@ final class SenssunSession {
     }
 
     private func publishFinal() {
-        guard !finished, let weight = weightKg, weight > 0 else { return }
+        guard !finished, let weight = weightKg, weight >= Constants.minimumPlausibleWeightKg else {
+            if !finished, let weight = weightKg {
+                logLine(String(format: "忽略 %.3f kg 的残留读数（低于 %.1f kg）", weight, Constants.minimumPlausibleWeightKg))
+            }
+            return
+        }
         // 香山 reports total muscle as a percentage; the app's 骨骼肌率 is a separate
         // metric, so leave it for the derived-value pass.
         let reading = ScaleReading(

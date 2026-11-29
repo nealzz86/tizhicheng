@@ -7,6 +7,7 @@ struct ProfileEditView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("healthKitAutoSync") private var healthKitAutoSync = false
 
     @State private var name: String
     @State private var gender: Gender
@@ -113,6 +114,7 @@ struct ProfileEditView: View {
         user.birthDate = birthDate
         user.unitSystem = unitSystem
 
+        let previousHeight = user.heightCm
         if let height = parse(heightText) {
             let cm = UnitConverter.centimeters(fromDisplayLength: height, unit: unitSystem.lengthUnit)
             if cm > 0 { user.heightCm = cm }
@@ -124,6 +126,13 @@ struct ProfileEditView: View {
         }
 
         try? context.save()
+
+        // Keep 身高 in the Health app in step with the profile, so its BMI and body
+        // composition use the same number this app does.
+        if healthKitAutoSync, abs(user.heightCm - previousHeight) > 0.05 {
+            let height = user.heightCm
+            Task { await HealthKitService.shared.saveHeight(height) }
+        }
         dismiss()
     }
 }
