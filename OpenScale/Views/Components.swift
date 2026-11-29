@@ -82,6 +82,8 @@ enum Fmt {
         case .waist: return "ruler"
         case .hip: return "ruler.fill"
         case .chest: return "arrow.left.and.right"
+        case .waistToHeight: return "arrow.up.and.down.text.horizontal"
+        case .waistToHip: return "arrow.left.and.right.text.vertical"
         }
     }
 }
@@ -92,14 +94,29 @@ struct MetricCard: View {
     let value: String
     let systemImage: String
     var tint: Color = HealthTheme.accent
+    /// Reference-range evaluation, when the metric has a published range.
+    var status: MetricStatus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 26, height: 26)
-                .background(tint.opacity(0.15), in: Circle())
+            HStack(alignment: .top) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                    .background(tint.opacity(0.15), in: Circle())
+                Spacer(minLength: 2)
+                if let status {
+                    Text(status.label)
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .foregroundStyle(HealthTheme.color(for: status))
+                        .background(HealthTheme.color(for: status).opacity(0.14), in: Capsule())
+                }
+            }
 
             Text(title)
                 .font(.caption2)

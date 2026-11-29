@@ -93,4 +93,18 @@ public enum Metrics {
         let done = startKg - currentKg
         return min(max(done / total, 0), 1)
     }
+
+    // MARK: - 围度比值
+
+    /// 腰高比 (waist-to-height ratio). Both inputs in the same unit.
+    public static func waistToHeightRatio(waistCm: Double, heightCm: Double) -> Double? {
+        guard waistCm > 0, heightCm > 0 else { return nil }
+        return waistCm / heightCm
+    }
+
+    /// 腰臀比 (waist-to-hip ratio). Both inputs in the same unit.
+    public static func waistToHipRatio(waistCm: Double, hipCm: Double) -> Double? {
+        guard waistCm > 0, hipCm > 0 else { return nil }
+        return waistCm / hipCm
+    }
 }

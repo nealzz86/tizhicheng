@@ -30,6 +30,8 @@ public enum CSVCodec {
         "waist_cm",
         "hip_cm",
         "chest_cm",
+        "waist_to_height",
+        "waist_to_hip",
         "note"
     ]
 
@@ -62,6 +64,8 @@ public enum CSVCodec {
                 number(sample.waistCm),
                 number(sample.hipCm),
                 number(sample.chestCm),
+                number(sample.waistToHeightRatio),
+                number(sample.waistToHipRatio),
                 sample.note
             ]
             lines.append(fields.map(escape).joined(separator: ","))
@@ -120,6 +124,8 @@ public enum CSVCodec {
                 waistCm: numeric(field(row, "waist_cm", "waist", "腰围")),
                 hipCm: numeric(field(row, "hip_cm", "hip", "臀围")),
                 chestCm: numeric(field(row, "chest_cm", "chest", "胸围")),
+                waistToHeightRatio: numeric(field(row, "waist_to_height", "腰高比")),
+                waistToHipRatio: numeric(field(row, "waist_to_hip", "腰臀比")),
                 note: field(row, "note", "备注") ?? "",
                 source: .imported
             )

@@ -168,11 +168,12 @@ struct MeasurementEditorView: View {
     }
 
     /// A metric the app computes: shown, never typed.
+    @ViewBuilder
     private func derivedRow(_ type: MeasurementType) -> some View {
-        let value = bmiPreview
-        return LabeledContent(type.displayName) {
-            if let value {
-                Text("\(Fmt.bmi(value))（\(Metrics.bmiCategory(value))）")
+        let preview = derivedPreview(type)
+        LabeledContent(type.displayName) {
+            if let preview {
+                Text(preview)
                     .foregroundStyle(.secondary)
             } else {
                 Text("—")
@@ -181,10 +182,37 @@ struct MeasurementEditorView: View {
         }
     }
 
+    /// The value the app will compute for a derived metric, with its category for BMI.
+    private func derivedPreview(_ type: MeasurementType) -> String? {
+        switch type {
+        case .bmi:
+            guard let bmi = bmiPreview else { return nil }
+            return "\(Fmt.bmi(bmi))（\(Metrics.bmiCategory(bmi))）"
+        case .waistToHeight:
+            guard let waist = typed(.waist),
+                  let ratio = Metrics.waistToHeightRatio(waistCm: waist, heightCm: user.heightCm) else {
+                return nil
+            }
+            return String(format: "%.2f", ratio)
+        case .waistToHip:
+            guard let waist = typed(.waist), let hip = typed(.hip),
+                  let ratio = Metrics.waistToHipRatio(waistCm: waist, hipCm: hip) else {
+                return nil
+            }
+            return String(format: "%.2f", ratio)
+        default:
+            return nil
+        }
+    }
+
     private var circumferenceSection: some View {
         Section(MetricCategory.circumference.displayName) {
             ForEach(MeasurementType.types(in: .circumference)) { type in
-                row(type)
+                if type.isDerived {
+                    derivedRow(type)
+                } else {
+                    row(type)
+                }
             }
         }
     }

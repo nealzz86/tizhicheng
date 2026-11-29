@@ -262,7 +262,12 @@ struct ChartsView: View {
                     Text("区间变化")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text(String(format: "%@%.1f %@", change > 0 ? "+" : (change < 0 ? "−" : ""), abs(change), unitLabel))
+                    Text(String(
+                        format: "%@%@ %@",
+                        change > 0 ? "+" : (change < 0 ? "−" : ""),
+                        Fmt.number(abs(change), digits: max(1, metric.precision)),
+                        unitLabel
+                    ))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(change > 0 ? HealthTheme.color(for: .bodyFat) : HealthTheme.color(for: .muscle))
                 }

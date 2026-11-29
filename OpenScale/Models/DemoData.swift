@@ -74,6 +74,29 @@ enum DemoData {
             context.insert(MeasurementRecord(sample: sample, userID: user.id))
         }
         try? context.save()
+
+        let b1 = UUID()
+        let senssun = UUID()
+        SavedDeviceStore.shared.seedForPreview([
+            SavedDevice(
+                id: senssun,
+                name: "SENSSUN FAT",
+                customName: "香山体脂秤",
+                driverID: SenssunDriver.identifier,
+                driverName: "香山 SENSSUN 体脂秤",
+                lastConnectedAt: .now.addingTimeInterval(-3600),
+                connectCount: 12
+            ),
+            SavedDevice(
+                id: b1,
+                name: "AFU-BH-TZ-B1",
+                customName: nil,
+                driverID: AfuB1Driver.identifier,
+                driverName: "薄荷 B1（AFU-BH-TZ-B1）",
+                lastConnectedAt: .now.addingTimeInterval(-86_400),
+                connectCount: 37
+            )
+        ], defaultID: senssun)
     }
 }
 #endif

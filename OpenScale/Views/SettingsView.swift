@@ -19,6 +19,11 @@ struct SettingsView: View {
     @State private var healthKitStatus = "未请求授权"
     @State private var showScanner = false
 
+    /// DEBUG launch arguments `-devices` / `-metrics` open these pages straight away,
+    /// so screenshots of them do not need manual tapping.
+    @State private var showDeviceManagement = ProcessInfo.processInfo.arguments.contains("-devices")
+    @State private var showMetricVisibility = ProcessInfo.processInfo.arguments.contains("-metrics")
+
     private static var versionText: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -127,11 +132,28 @@ struct SettingsView: View {
                 } label: {
                     Label("扫描蓝牙秤", systemImage: "dot.radiowaves.left.and.right")
                 }
+                NavigationLink {
+                    DeviceManagementView(user: user)
+                } label: {
+                    Label("设备管理", systemImage: "hifispeaker.2")
+                }
                 Toggle("开发者模式（显示全部 GATT 服务）", isOn: $developerMode)
             } header: {
                 Text("蓝牙秤")
             } footer: {
-                Text("「称重」是大字号实时体重界面，测完自动保存。「扫描蓝牙秤」可以看设备列表、手动连接和查看 GATT 服务。支持标准蓝牙体重秤协议（0x181D）和薄荷 B1 / AFU 私有协议；其它品牌需要对应驱动。")
+                Text("「称重」是大字号实时体重界面，测完自动保存。「扫描蓝牙秤」可以看设备列表、手动连接和查看 GATT 服务。支持标准蓝牙体重秤协议（0x181D）、薄荷 B1 / AFU 私有协议和香山 SENSSUN 体脂秤；其它品牌需要对应驱动。")
+            }
+
+            Section {
+                NavigationLink {
+                    MetricVisibilityView()
+                } label: {
+                    Label("指标显示", systemImage: "square.grid.2x2")
+                }
+            } header: {
+                Text("显示")
+            } footer: {
+                Text("选择摘要页显示哪些指标。")
             }
 
             Section("关于") {
@@ -149,6 +171,12 @@ struct SettingsView: View {
         }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.large)
+        .navigationDestination(isPresented: $showDeviceManagement) {
+            DeviceManagementView(user: user)
+        }
+        .navigationDestination(isPresented: $showMetricVisibility) {
+            MetricVisibilityView()
+        }
         .sheet(isPresented: $showScanner) {
             BluetoothScanView(user: user)
         }

@@ -54,21 +54,19 @@ final class BluetoothScaleManager: NSObject {
     @ObservationIgnored private var afuPendingServiceCount = 0
     @ObservationIgnored private var afuFrameSeen = false
     @ObservationIgnored private var afuWatchdog: Timer?
+    @ObservationIgnored private var senssunSession: SenssunSession?
+    @ObservationIgnored private var senssunWriteCharacteristic: CBCharacteristic?
     @ObservationIgnored private var connectingID: UUID?
     /// Blocks auto-reconnect for a while after a session-driven disconnect, so a scale
     /// that keeps advertising does not get reconnected in a loop.
     @ObservationIgnored private var autoReconnectSuppressedUntil: Date?
 
-    /// UUID of the scale we last connected to, so it can be reconnected automatically the
-    /// next time it shows up (the scale only advertises once someone steps on it).
-    private static let autoReconnectKey = "autoReconnectScaleID"
-    var autoReconnectEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "autoReconnectEnabled") }
-        set { UserDefaults.standard.set(newValue, forKey: "autoReconnectEnabled") }
-    }
+    /// UUID of the scale that connects automatically when it shows up. This is the
+    /// "default device" the 设备管理 page sets; a manual connection only claims it when
+    /// no default exists yet, so an explicit choice is never overwritten.
     private var autoReconnectID: UUID? {
-        get { UserDefaults.standard.string(forKey: Self.autoReconnectKey).flatMap(UUID.init) }
-        set { UserDefaults.standard.set(newValue?.uuidString, forKey: Self.autoReconnectKey) }
+        get { SavedDeviceStore.shared.defaultDeviceID }
+        set { SavedDeviceStore.shared.setDefault(newValue) }
     }
 
     /// Profile used for the AFU body-composition session; set by the scan screen.
@@ -161,7 +159,12 @@ final class BluetoothScaleManager: NSObject {
         afuWriteCharacteristic = nil
         afuPendingServiceCount = 0
         connectingID = device.id
-        autoReconnectID = device.id
+        // A manual connection claims the automatic slot only when none is set; the
+        // 设备管理 page is where the default is changed after that.
+        if autoReconnectID == nil {
+            autoReconnectID = device.id
+        }
+        SavedDeviceStore.shared.record(device)
         connectionState = .connecting(device.displayName)
         latestReading = nil
         latestWeightKg = nil
@@ -176,6 +179,7 @@ final class BluetoothScaleManager: NSObject {
         peripheral = nil
         connectingID = nil
         teardownAFU()
+        teardownSenssun()
         connectionState = .idle
         appendLog("已断开连接")
     }
@@ -283,6 +287,10 @@ final class BluetoothScaleManager: NSObject {
         activeSupport?.driverID == AfuB1Driver.identifier
     }
 
+    private var isSenssunDevice: Bool {
+        activeSupport?.driverID == SenssunDriver.identifier
+    }
+
     /// The advertisement often arrives without the service list (and sometimes without a
     /// name), so the GATT tree is the authoritative signal. Promote the connection to the
     /// AFU driver as soon as the vendor service shows up.
@@ -297,6 +305,21 @@ final class BluetoothScaleManager: NSObject {
             for: ScaleAdvertisement(name: "AFU", serviceUUIDs: ["FC50"])
         )
         appendLog("按 GATT 服务识别为薄荷 B1 / AFU 私有协议")
+    }
+
+    /// Same idea for 香山: the advertised name may be missing, but the vendor service
+    /// in the GATT tree is authoritative.
+    private func adoptSenssunIfServicePresent(_ services: [CBService]) {
+        guard !isSenssunDevice else { return }
+        let hasVendor = services.contains { service in
+            let uuid = service.uuid.uuidString.uppercased()
+            return uuid == Senssun.serviceA || uuid == Senssun.serviceB
+        }
+        guard hasVendor else { return }
+        activeSupport = SenssunDriver().support(
+            for: ScaleAdvertisement(name: "SENSSUN FAT", serviceUUIDs: [Senssun.serviceA])
+        )
+        appendLog("按 GATT 服务识别为香山 SENSSUN 体脂秤")
     }
 
     private func startAFUSessionIfPossible() {
@@ -412,6 +435,63 @@ final class BluetoothScaleManager: NSObject {
         afuPendingServiceCount = 0
         activeSupport = nil
     }
+
+    private func teardownSenssun() {
+        senssunSession = nil
+        senssunWriteCharacteristic = nil
+    }
+
+    // MARK: - 香山 SENSSUN session
+
+    /// Starts the 香山 session once both write and notify characteristics are known.
+    private func startSenssunSessionIfPossible() {
+        guard senssunSession == nil else { return }
+        guard let characteristic = senssunWriteCharacteristic else {
+            appendLog("未找到香山写入特征，无法启动会话")
+            return
+        }
+        guard let info = userInfo else {
+            appendLog("缺少用户资料，无法启动香山体成分会话")
+            return
+        }
+
+        let session = SenssunSession(
+            user: info,
+            send: { [weak self] data in self?.writeSenssun(data) },
+            onReading: { [weak self] reading in self?.publish(reading) },
+            onFinish: { [weak self] in self?.senssunSessionDidFinish() },
+            log: { [weak self] message in self?.appendLog("香山: \(message)") }
+        )
+        senssunSession = session
+        appendLog("已启动香山会话（写入特征 \(characteristic.uuid.uuidString)）")
+        session.start()
+    }
+
+    private func senssunSessionDidFinish() {
+        senssunSession = nil
+        guard peripheral != nil, connectionState.isConnected else {
+            appendLog("香山会话结束，断开连接")
+            disconnect()
+            return
+        }
+        appendLog("本次称重完成，保持连接；再踩一次秤即可测下一次")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.connectionState.isConnected else { return }
+            self.startSenssunSessionIfPossible()
+        }
+    }
+
+    private func writeSenssun(_ data: Data) {
+        guard let peripheral, let characteristic = senssunWriteCharacteristic else {
+            appendLog("⚠️ 没有可写的香山特征，丢弃一帧")
+            return
+        }
+        let type: CBCharacteristicWriteType = characteristic.properties.contains(.write)
+            ? .withResponse
+            : .withoutResponse
+        peripheral.writeValue(data, for: characteristic, type: type)
+        appendLog("→ 香山 \(data.hexPreview)")
+    }
 }
 
 // MARK: - CBCentralManagerDelegate
@@ -468,8 +548,7 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
 
     /// Reconnects to the remembered scale as soon as it shows up again.
     private func maybeAutoReconnect(peripheral: CBPeripheral, entry: DiscoveredScale) {
-        guard autoReconnectEnabled,
-              peripheral.state == .disconnected,
+        guard peripheral.state == .disconnected,
               connectingID == nil,
               connectionState.isConnected == false,
               Date() >= (autoReconnectSuppressedUntil ?? .distantPast),
@@ -501,6 +580,7 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         connectionState = .failed(error?.localizedDescription ?? "未知错误")
         appendLog("连接失败：\(error?.localizedDescription ?? "未知错误")")
         teardownAFU()
+        teardownSenssun()
     }
 
     func centralManager(
@@ -515,13 +595,13 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         connectionState = .idle
         appendLog("设备已断开" + (error.map { "：\($0.localizedDescription)" } ?? ""))
         teardownAFU()
+        teardownSenssun()
         resumeScanForAutoReconnect()
     }
 
     /// Connecting stops the scan, so without this the scale could never be spotted again
     /// after the first weigh — that is exactly why it looked like it "never auto-connects".
     private func resumeScanForAutoReconnect() {
-        guard autoReconnectEnabled, bluetoothState == .poweredOn else { return }
         guard autoReconnectID != nil else { return }
         beginScan()
         appendLog("继续扫描，踩一下秤就会自动重连")
@@ -543,6 +623,7 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
         }
 
         adoptAFUIfVendorServicePresent(services)
+        adoptSenssunIfServicePresent(services)
 
         // The AFU scale hides its write characteristic in a vendor service, so walk
         // every service it exposes; otherwise only the standard scale services matter.
@@ -551,8 +632,12 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
             afuPendingServiceCount = services.count
             appendLog("AFU 设备：发现 \(services.count) 个服务，开始枚举特征")
         }
+        let senssun = isSenssunDevice
+        if senssun {
+            appendLog("香山设备：发现 \(services.count) 个服务，开始枚举特征")
+        }
         for service in services {
-            if afu || developerMode || Self.isScaleService(service.uuid) {
+            if afu || senssun || developerMode || Self.isScaleService(service.uuid) {
                 peripheral.discoverCharacteristics(nil, for: service)
             }
         }
@@ -602,6 +687,41 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
 
         if isAFUDevice {
             collectAFUCharacteristics(service, peripheral: peripheral)
+        }
+        if isSenssunDevice {
+            collectSenssunCharacteristics(service, peripheral: peripheral)
+        }
+    }
+
+    /// 香山: subscribe to the notifying characteristic and remember the write one.
+    ///
+    /// Model A (`0xFFF0` / notify `0xFFF1` / write `0xFFF2`) and model B
+    /// (`0xFFB0` / notify+write `0xFFB2`) are both handled; whichever service the
+    /// device actually exposes decides where commands go.
+    private func collectSenssunCharacteristics(_ service: CBService, peripheral: CBPeripheral) {
+        let serviceID = service.uuid.uuidString.uppercased()
+        let isModelA = serviceID == Senssun.serviceA
+        let isModelB = serviceID == Senssun.serviceB
+        guard isModelA || isModelB else { return }
+
+        let notifyID = isModelA ? Senssun.notifyA : Senssun.notifyB
+        let writeID = isModelA ? Senssun.writeA : Senssun.writeB
+
+        for characteristic in service.characteristics ?? [] {
+            let id = characteristic.uuid.uuidString.uppercased()
+            if id == notifyID,
+               characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
+                peripheral.setNotifyValue(true, for: characteristic)
+                appendLog("已订阅香山数据 \(id)")
+            }
+            if id == writeID,
+               characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {
+                senssunWriteCharacteristic = characteristic
+                appendLog("找到香山写入特征 \(id)")
+            }
+        }
+        if senssunWriteCharacteristic != nil {
+            startSenssunSessionIfPossible()
         }
     }
 
@@ -696,6 +816,15 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
             startAFUSessionIfPossible()
         }
 
+        if let session = senssunSession {
+            session.handle(data)
+            return
+        }
+        if senssunSession == nil, isSenssunDevice, data.first == Senssun.paddingByte {
+            appendLog("收到香山的数据但没有进行中的会话，重新启动会话")
+            startSenssunSessionIfPossible()
+        }
+
         switch characteristic.uuid {
         case CBUUID(string: StandardWeightScaleParser.weightMeasurement):
             if let reading = StandardWeightScaleParser.parseWeightMeasurement(data) {
@@ -756,6 +885,8 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
         case "181C": return "(用户数据)"
         case "FC50": return "(AFU 私有服务)"
         case "AF000000-9F2D-4C8A-8D6F-6A7B45F90000": return "(AFU 写入服务)"
+        case "FFF0": return "(香山服务 A)"
+        case "FFB0": return "(香山服务 B)"
         default: return ""
         }
     }
@@ -766,6 +897,9 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
         case "2A9C": return "(身体成分测量)"
         case "2A2B": return "(当前时间)"
         case "2A19": return "(电量)"
+        case "FFF1": return "(香山数据)"
+        case "FFF2": return "(香山写入)"
+        case "FFB2": return "(香山数据/写入)"
         case "2A29": return "(厂商名)"
         case "2A24": return "(型号)"
         default: return ""

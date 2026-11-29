@@ -162,6 +162,7 @@ public struct ScaleDriverRegistry: Sendable {
 
     public static let `default` = ScaleDriverRegistry(drivers: [
         AfuB1Driver(),
+        SenssunDriver(),
         StandardWeightScaleDriver()
     ])
 

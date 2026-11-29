@@ -118,13 +118,13 @@ final class DerivedValuesTests: XCTestCase {
     }
 
     func testMeasurementTypesCoverEveryCategory() {
-        XCTAssertEqual(MeasurementType.allCases.count, 23)
+        XCTAssertEqual(MeasurementType.allCases.count, 25)
         XCTAssertEqual(MeasurementType.types(in: .basic).count, 3)
         XCTAssertEqual(MeasurementType.types(in: .fat).count, 5)
         XCTAssertEqual(MeasurementType.types(in: .muscle).count, 6)
         XCTAssertEqual(MeasurementType.types(in: .water).count, 4)
         XCTAssertEqual(MeasurementType.types(in: .other).count, 2)
-        XCTAssertEqual(MeasurementType.types(in: .circumference).count, 3)
+        XCTAssertEqual(MeasurementType.types(in: .circumference).count, 5)
         for type in MeasurementType.allCases {
             XCTAssertFalse(type.displayName.isEmpty)
             if let massPair = type.massPair {
@@ -249,7 +249,7 @@ final class ScaleDriverTests: XCTestCase {
     }
 
     func testStandardDriverRejectsOtherDevices() {
-        let advertisement = ScaleAdvertisement(name: "Boohee B1", serviceUUIDs: ["FFF0"])
+        let advertisement = ScaleAdvertisement(name: "Boohee B1", serviceUUIDs: ["FFE0"])
         XCTAssertNil(ScaleDriverRegistry.default.match(advertisement))
     }
 

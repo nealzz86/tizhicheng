@@ -101,6 +101,8 @@ final class MeasurementRecord {
     var waistCm: Double?
     var hipCm: Double?
     var chestCm: Double?
+    var waistToHeightRatio: Double?
+    var waistToHipRatio: Double?
 
     var note: String
     var sourceRaw: String
@@ -132,6 +134,8 @@ final class MeasurementRecord {
         waistCm: Double? = nil,
         hipCm: Double? = nil,
         chestCm: Double? = nil,
+        waistToHeightRatio: Double? = nil,
+        waistToHipRatio: Double? = nil,
         note: String = "",
         source: MeasurementSource = .manual
     ) {
@@ -161,6 +165,8 @@ final class MeasurementRecord {
         self.waistCm = waistCm
         self.hipCm = hipCm
         self.chestCm = chestCm
+        self.waistToHeightRatio = waistToHeightRatio
+        self.waistToHipRatio = waistToHipRatio
         self.note = note
         self.sourceRaw = source.rawValue
     }
@@ -193,6 +199,8 @@ final class MeasurementRecord {
             waistCm: sample.waistCm,
             hipCm: sample.hipCm,
             chestCm: sample.chestCm,
+            waistToHeightRatio: sample.waistToHeightRatio,
+            waistToHipRatio: sample.waistToHipRatio,
             note: sample.note,
             source: sample.source
         )
@@ -229,6 +237,8 @@ final class MeasurementRecord {
             case .waist: return waistCm
             case .hip: return hipCm
             case .chest: return chestCm
+            case .waistToHeight: return waistToHeightRatio
+            case .waistToHip: return waistToHipRatio
             }
         }
         set {
@@ -256,6 +266,8 @@ final class MeasurementRecord {
             case .waist: waistCm = newValue
             case .hip: hipCm = newValue
             case .chest: chestCm = newValue
+            case .waistToHeight: waistToHeightRatio = newValue
+            case .waistToHip: waistToHipRatio = newValue
             }
         }
     }
@@ -287,6 +299,8 @@ final class MeasurementRecord {
             waistCm: waistCm,
             hipCm: hipCm,
             chestCm: chestCm,
+            waistToHeightRatio: waistToHeightRatio,
+            waistToHipRatio: waistToHipRatio,
             note: note,
             source: source
         )

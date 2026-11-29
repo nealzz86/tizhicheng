@@ -38,6 +38,18 @@ enum HealthTheme {
         case .waist: return Color.dynamic(light: 0x5856D6, dark: 0x5E5CE6)
         case .hip: return Color.dynamic(light: 0xAF52DE, dark: 0xBF5AF2)
         case .chest: return Color.dynamic(light: 0xFF2D55, dark: 0xFF375F)
+        case .waistToHeight: return Color.dynamic(light: 0x5856D6, dark: 0x5E5CE6)
+        case .waistToHip: return Color.dynamic(light: 0xAF52DE, dark: 0xBF5AF2)
+        }
+    }
+
+    /// Colour for a reference-range label. 正常 is the Health green, the two
+    /// middle bands use orange, and 偏低 / 过高 use the red accent.
+    static func color(for status: MetricStatus) -> Color {
+        switch status.level {
+        case .normal: return Color.dynamic(light: 0x34C759, dark: 0x30D158)
+        case .elevated: return Color.dynamic(light: 0xFF9500, dark: 0xFF9F0A)
+        case .low, .high: return Color.dynamic(light: 0xFF2D55, dark: 0xFF375F)
         }
     }
 

@@ -222,6 +222,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(MetricCategory.allCases) { category in
                 let types = MeasurementType.types(in: category).filter { type in
+                    guard MetricVisibilityStore.shared.isVisible(type) else { return false }
                     // BMI always has a value once a weight exists; the rest only when recorded.
                     if type == .bmi { return bmi != nil }
                     return latest?[type] != nil
@@ -238,7 +239,8 @@ struct DashboardView: View {
                                     title: type.displayName,
                                     value: value(for: type),
                                     systemImage: Fmt.icon(for: type),
-                                    tint: HealthTheme.color(for: type)
+                                    tint: HealthTheme.color(for: type),
+                                    status: status(for: type)
                                 )
                             }
                         }
@@ -246,6 +248,32 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    /// The user's reference profile, derived from the profile page.
+    private var referenceProfile: MetricReferenceProfile {
+        MetricReferenceProfile(
+            gender: user.gender,
+            ageYears: user.ageYears,
+            heightCm: user.heightCm
+        )
+    }
+
+    /// The metric's value, with the BMI derived from the latest weight when the record
+    /// itself has none.
+    private func rawValue(for type: MeasurementType) -> Double? {
+        if type == .bmi { return bmi }
+        return latest?[type]
+    }
+
+    private func status(for type: MeasurementType) -> MetricStatus? {
+        guard let value = rawValue(for: type) else { return nil }
+        return Metrics.status(
+            for: type,
+            value: value,
+            weightKg: latest?.weightKg,
+            profile: referenceProfile
+        )
     }
 
     private func value(for type: MeasurementType) -> String {

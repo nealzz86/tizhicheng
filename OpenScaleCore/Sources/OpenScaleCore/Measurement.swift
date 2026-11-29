@@ -88,6 +88,9 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
     case waist
     case hip
     case chest
+    // 围度比值（由腰围、臀围、身高计算）
+    case waistToHeight
+    case waistToHip
 
     public var id: String { rawValue }
 
@@ -116,6 +119,8 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
         case .waist: return "腰围"
         case .hip: return "臀围"
         case .chest: return "胸围"
+        case .waistToHeight: return "腰高比"
+        case .waistToHip: return "腰臀比"
         }
     }
 
@@ -132,7 +137,7 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
         case .bmr: return "kcal"
         case .bodyAge: return "岁"
         case .waist, .hip, .chest: return "cm"
-        case .bmi: return ""
+        case .bmi, .waistToHeight, .waistToHip: return ""
         }
     }
 
@@ -147,6 +152,7 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
             return 1
         case .visceralFat, .bmr, .bodyAge: return 0
         case .waist, .hip, .chest: return 1
+        case .waistToHeight, .waistToHip: return 2
         }
     }
 
@@ -167,7 +173,7 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
     /// Whether the app computes this metric instead of a scale reporting it.
     public var isDerived: Bool {
         switch self {
-        case .bmi: return true
+        case .bmi, .waistToHeight, .waistToHip: return true
         default: return false
         }
     }
@@ -180,7 +186,7 @@ public enum MeasurementType: String, Codable, CaseIterable, Identifiable, Sendab
             return .muscle
         case .bodyWater, .waterMass, .protein, .proteinMass: return .water
         case .leanBodyMass, .bmr: return .other
-        case .waist, .hip, .chest: return .circumference
+        case .waist, .hip, .chest, .waistToHeight, .waistToHip: return .circumference
         }
     }
 
@@ -271,6 +277,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
     public var waistCm: Double?
     public var hipCm: Double?
     public var chestCm: Double?
+    public var waistToHeightRatio: Double?
+    public var waistToHipRatio: Double?
 
     public var note: String
     public var source: MeasurementSource
@@ -301,6 +309,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
         waistCm: Double? = nil,
         hipCm: Double? = nil,
         chestCm: Double? = nil,
+        waistToHeightRatio: Double? = nil,
+        waistToHipRatio: Double? = nil,
         note: String = "",
         source: MeasurementSource = .manual
     ) {
@@ -329,6 +339,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
         self.waistCm = waistCm
         self.hipCm = hipCm
         self.chestCm = chestCm
+        self.waistToHeightRatio = waistToHeightRatio
+        self.waistToHipRatio = waistToHipRatio
         self.note = note
         self.source = source
     }
@@ -359,6 +371,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
             case .waist: return waistCm
             case .hip: return hipCm
             case .chest: return chestCm
+            case .waistToHeight: return waistToHeightRatio
+            case .waistToHip: return waistToHipRatio
             }
         }
         set {
@@ -386,6 +400,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
             case .waist: waistCm = newValue
             case .hip: hipCm = newValue
             case .chest: chestCm = newValue
+            case .waistToHeight: waistToHeightRatio = newValue
+            case .waistToHip: waistToHipRatio = newValue
             }
         }
     }
@@ -401,6 +417,8 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
     /// values are filled. BMI is the exception: with a known height it is always
     /// recomputed, so it can never drift from the current weight.
     public mutating func fillDerivedValues(heightCm: Double?) {
+        fillCircumferences(heightCm: heightCm)
+
         guard let weight = weightKg, weight > 0 else { return }
 
         if let heightCm, let computed = Metrics.bmi(weightKg: weight, heightCm: heightCm) {
@@ -447,12 +465,32 @@ public struct MeasurementSample: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Recomputes 腰高比 and 腰臀比 from the circumferences on record.
+    ///
+    /// Unlike the other derived values these are always recomputed, so editing a waist
+    /// or hip measurement cannot leave a stale ratio behind. Both are cleared when the
+    /// inputs they need are missing.
+    public mutating func fillCircumferences(heightCm: Double?) {
+        if let waistCm, let heightCm {
+            waistToHeightRatio = Metrics.waistToHeightRatio(waistCm: waistCm, heightCm: heightCm)
+        } else {
+            waistToHeightRatio = nil
+        }
+        if let waistCm, let hipCm {
+            waistToHipRatio = Metrics.waistToHipRatio(waistCm: waistCm, hipCm: hipCm)
+        } else {
+            waistToHipRatio = nil
+        }
+    }
+
     /// Fills BMI, body age, BMR and lean mass for the given profile.
     public mutating func fillProfileDerivedValues(
         heightCm: Double?,
         ageYears: Int?,
         gender: Gender
     ) {
+        fillCircumferences(heightCm: heightCm)
+
         guard let weight = weightKg, weight > 0 else { return }
 
         if let heightCm, let computed = Metrics.bmi(weightKg: weight, heightCm: heightCm) {

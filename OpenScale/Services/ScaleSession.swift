@@ -39,10 +39,6 @@ final class ScaleSession {
     /// repeat of the same result.
     @ObservationIgnored private var weighEndedAt: Date?
 
-    private init() {
-        manager.autoReconnectEnabled = true
-    }
-
     // MARK: - Profile
 
     func configure(user: UserProfile) {
@@ -58,7 +54,6 @@ final class ScaleSession {
 
     /// Starts listening. Safe to call repeatedly.
     func listen() {
-        manager.autoReconnectEnabled = true
         manager.resumeScan()
         listening = true
     }
