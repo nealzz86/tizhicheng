@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenScaleCore
 
 /// A scale the user has connected to at least once.
 ///
@@ -103,6 +104,26 @@ final class SavedDeviceStore {
         }
         if let raw = defaults.string(forKey: Self.defaultKey) {
             defaultDeviceID = UUID(uuidString: raw)
+        }
+
+        // A scale always advertises a name; an unnamed entry cannot be told apart from
+        // the other nameless devices around it. A 香山 entry is only believable when the
+        // name still looks like one — an earlier build claimed unrelated devices from
+        // their manufacturer data and recorded them here.
+        let named = devices.filter { device in
+            guard !device.name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+            guard device.driverID == SenssunDriver.identifier else { return true }
+            let upper = device.name.uppercased()
+            return (Senssun.nameMarkers + Senssun.broadcastNameMarkers).contains {
+                upper.contains($0)
+            }
+        }
+        if named.count != devices.count {
+            devices = named
+            if let id = defaultDeviceID, !devices.contains(where: { $0.id == id }) {
+                defaultDeviceID = devices.first?.id
+            }
+            save()
         }
     }
 

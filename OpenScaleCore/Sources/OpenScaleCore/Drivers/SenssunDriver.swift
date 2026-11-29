@@ -32,9 +32,13 @@ public enum Senssun {
     public static let notifyB = "FFB2"
     public static let writeB = "FFB2"
 
-    /// Advertising names 香山 scales use. The Android driver matched exactly
+    /// Advertising names 香山 GATT scales use. The Android driver matched exactly
     /// "SENSSUN FAT"; firmware revisions also drop the space, so both are accepted.
     public static let nameMarkers = ["SENSSUN FAT", "SENSSUN-FAT", "SENSSUN"]
+
+    /// Older consumer models (Grifema GA2001, ANKO iF1012D, Camry iF1012D) advertise
+    /// a bare `IF_B7` and never accept a GATT connection — see `SenssunBroadcast`.
+    public static let broadcastNameMarkers = ["IF_B7", "IF-B7"]
 
     public static let paddingByte: UInt8 = 0xFF
     public static let frameHeader: UInt8 = 0xA5
@@ -189,6 +193,57 @@ public enum Senssun {
     }
 }
 
+/// Decoder for the 香山 `IF_B7` family (Grifema GA2001, ANKO iF1012D, Camry iF1012D).
+///
+/// These scales never accept a connection: the whole reading rides in the
+/// manufacturer data of every advertisement, after the 2-byte company ID.
+///
+/// | 偏移（去掉公司 ID 后） | 内容 |
+/// | --- | --- |
+/// | 10–11 | 体重，大端，单位 0.01 kg（`0x1FB8` = 81.20 kg） |
+/// | 13 | 阻抗原始码，0 表示没有踩上去 |
+/// | 14 | 状态：`0x01` 测量中，其余（实测 `0xA1`）已稳定 |
+/// | 15–16 | 帧计数与校验，不参与读数 |
+///
+/// Layout reverse engineered from the MovingLife app and confirmed against captures
+/// in `belikh/ha-anko-body-scale`; it belongs to the same Senssun protocol family.
+public enum SenssunBroadcast {
+    public struct Reading: Equatable, Sendable {
+        public var weightKg: Double
+        /// Raw impedance code. Zero means no foot contact; the code is not ohms.
+        public var impedanceCode: Int?
+        /// True once the scale says the weight has settled.
+        public var isStable: Bool
+    }
+
+    public static let liveStatus: UInt8 = 0x01
+    public static let settledStatus: UInt8 = 0xA1
+
+    /// Decodes the advertisement payload. CoreBluetooth keeps the 2-byte company ID
+    /// at the front; other stacks strip it, so both offsets are tried.
+    public static func decode(manufacturerData: Data?) -> Reading? {
+        guard let manufacturerData else { return nil }
+        let bytes = [UInt8](manufacturerData)
+        for base in [2, 0] {
+            guard bytes.count >= base + 17 else { continue }
+            let weight = (Int(bytes[base + 10]) << 8) | Int(bytes[base + 11])
+            let weightKg = Double(weight) / 100
+            // Reject padding, half-typed frames and unrelated devices rather than
+            // inventing a reading: only the two status bytes ever captured are valid.
+            guard weightKg >= 1, weightKg <= 400 else { continue }
+            let status = bytes[base + 14]
+            guard status == liveStatus || status == settledStatus else { continue }
+            let impedance = Int(bytes[base + 13])
+            return Reading(
+                weightKg: weightKg,
+                impedanceCode: impedance > 0 ? impedance : nil,
+                isStable: status == settledStatus
+            )
+        }
+        return nil
+    }
+}
+
 /// Driver that claims 香山 (SENSSUN) body-composition scales.
 public struct SenssunDriver: ScaleDriver {
     public static let identifier = "senssun"
@@ -201,15 +256,29 @@ public struct SenssunDriver: ScaleDriver {
 
     public func support(for advertisement: ScaleAdvertisement) -> ScaleDeviceSupport? {
         let name = advertisement.name.uppercased()
-        let byName = Senssun.nameMarkers.contains { name.contains($0) }
+        let byGATTName = Senssun.nameMarkers.contains { name.contains($0) }
         let byService = advertisement.normalizedServiceUUIDs.contains {
             $0 == Senssun.serviceA || $0 == Senssun.serviceB
         }
-        guard byName || byService else { return nil }
+        if byGATTName || byService {
+            return ScaleDeviceSupport(
+                driverID: id,
+                displayName: displayName,
+                capabilities: [.weight, .bodyComposition, .timeSync, .userSync, .liveWeight],
+                linkMode: .gatt
+            )
+        }
+
+        // The IF_B7 family only ever broadcasts. Claim it by name only: one unrelated
+        // device already produced a plausible-looking 2.77 kg out of its own
+        // manufacturer data, so a data-only match is not safe.
+        let byBroadcastName = Senssun.broadcastNameMarkers.contains { name.contains($0) }
+        guard byBroadcastName else { return nil }
         return ScaleDeviceSupport(
             driverID: id,
-            displayName: displayName,
-            capabilities: [.weight, .bodyComposition, .timeSync, .userSync, .liveWeight]
+            displayName: "香山 SENSSUN 体脂秤（广播）",
+            capabilities: [.weight, .liveWeight],
+            linkMode: .advertisement
         )
     }
 }

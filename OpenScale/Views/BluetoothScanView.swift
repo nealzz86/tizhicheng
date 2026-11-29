@@ -59,7 +59,7 @@ struct BluetoothScanView: View {
                 } header: {
                     Text("附近的设备")
                 } footer: {
-                    Text("支持标准蓝牙体重秤（0x181D）和薄荷 B1 / AFU-BH-TZ-B1（0xFC50 私有协议，可测体脂、体水分、肌肉、骨量、内脏脂肪）。如果你的秤显示「未识别」，把下面的调试日志发给我，就可以为它写驱动。")
+                    Text("支持标准蓝牙体重秤（0x181D）、薄荷 B1 / AFU-BH-TZ-B1（0xFC50 私有协议）和香山 SENSSUN 体脂秤（SENSSUN FAT 连接式 / IF_B7 广播式，踩上秤就会自动读数）。如果你的秤显示「未识别」，点它一次，把下面的调试日志发给我，就可以为它写驱动。")
                 }
 
                 if manager.connectionState.isConnected, let reading = manager.latestReading, reading.hasValues {

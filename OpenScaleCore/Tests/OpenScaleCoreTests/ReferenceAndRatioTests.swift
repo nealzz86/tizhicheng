@@ -255,4 +255,83 @@ final class ReferenceAndRatioTests: XCTestCase {
         )
         XCTAssertEqual(ScaleDriverRegistry.default.match(advertisement)?.support.driverID, SenssunDriver.identifier)
     }
+
+    // MARK: - 香山 IF_B7 广播
+
+    /// `weightHundredths` follows the captured layout: 8120 means 81.20 kg.
+    private func broadcastPayload(
+        weightHundredths: Int,
+        impedance: UInt8,
+        status: UInt8,
+        includeCompanyID: Bool
+    ) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 17)
+        bytes[10] = UInt8((weightHundredths >> 8) & 0xFF)
+        bytes[11] = UInt8(weightHundredths & 0xFF)
+        bytes[13] = impedance
+        bytes[14] = status
+        bytes[15] = 0x00
+        bytes[16] = 0x01
+        if includeCompanyID {
+            bytes = [0x53, 0x53] + bytes
+        }
+        return Data(bytes)
+    }
+
+    func testDecodesBroadcastWeightFromManufacturerData() {
+        let data = broadcastPayload(weightHundredths: 8120, impedance: 117, status: 0xA1, includeCompanyID: true)
+        XCTAssertEqual(
+            SenssunBroadcast.decode(manufacturerData: data),
+            .init(weightKg: 81.2, impedanceCode: 117, isStable: true)
+        )
+    }
+
+    func testDecodesBroadcastLiveFrameWithoutImpedance() {
+        let data = broadcastPayload(weightHundredths: 6150, impedance: 0, status: 0x01, includeCompanyID: true)
+        XCTAssertEqual(
+            SenssunBroadcast.decode(manufacturerData: data),
+            .init(weightKg: 61.5, impedanceCode: nil, isStable: false)
+        )
+    }
+
+    func testDecodesBroadcastWithoutCompanyID() {
+        let data = broadcastPayload(weightHundredths: 7165, impedance: 165, status: 0xA1, includeCompanyID: false)
+        XCTAssertEqual(SenssunBroadcast.decode(manufacturerData: data)?.weightKg, 71.65)
+        XCTAssertEqual(SenssunBroadcast.decode(manufacturerData: data)?.impedanceCode, 165)
+    }
+
+    func testIgnoresShortOrImplausibleBroadcasts() {
+        XCTAssertNil(SenssunBroadcast.decode(manufacturerData: nil))
+        XCTAssertNil(SenssunBroadcast.decode(manufacturerData: Data([0x00, 0x01, 0x02])))
+        let zero = broadcastPayload(weightHundredths: 0, impedance: 0, status: 0xA1, includeCompanyID: true)
+        XCTAssertNil(SenssunBroadcast.decode(manufacturerData: zero))
+    }
+
+    func testDriverClaimsAdvertisementOnlyScaleByName() {
+        let advertisement = ScaleAdvertisement(name: "IF_B7", serviceUUIDs: [], manufacturerData: nil, rssi: -60)
+        let support = SenssunDriver().support(for: advertisement)
+        XCTAssertEqual(support?.driverID, SenssunDriver.identifier)
+        XCTAssertEqual(support?.linkMode, .advertisement)
+        XCTAssertFalse(support?.capabilities.contains(.bodyComposition) ?? true)
+    }
+
+    func testRejectsUnrelatedManufacturerData() {
+        // Captured from an unnamed BLE device near the phone: at the IF_B7 offsets it
+        // looks like 2.77 kg, which used to be published as a real weigh-in.
+        let unrelated = hex("8f 03 2d 11 34 64 6f 64 10 30 41 a2 01 15 26 29 66 73 57 01 03 02")
+        XCTAssertNil(SenssunBroadcast.decode(manufacturerData: unrelated))
+
+        let advertisement = ScaleAdvertisement(
+            name: "",
+            serviceUUIDs: [],
+            manufacturerData: unrelated,
+            rssi: -60
+        )
+        XCTAssertNil(SenssunDriver().support(for: advertisement))
+    }
+
+    func testDriverKeepsGATTModeForSenssunFat() {
+        let advertisement = ScaleAdvertisement(name: "SENSSUN FAT", serviceUUIDs: [], manufacturerData: nil, rssi: -60)
+        XCTAssertEqual(SenssunDriver().support(for: advertisement)?.linkMode, .gatt)
+    }
 }

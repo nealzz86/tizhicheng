@@ -15,16 +15,32 @@ public struct ScaleCapabilities: OptionSet, Sendable, Hashable {
     public static let liveWeight = ScaleCapabilities(rawValue: 1 << 4)
 }
 
+/// How the app gets data out of a scale.
+public enum ScaleLinkMode: String, Sendable, Equatable {
+    /// Connect over GATT and exchange frames (薄荷 B1, 香山 SENSSUN FAT, standard profiles).
+    case gatt
+    /// The scale never accepts a connection: every reading is broadcast in the
+    /// advertisement itself (香山 IF_B7 / Grifema GA2001 / ANKO iF1012D).
+    case advertisement
+}
+
 /// Result of a driver claiming a device.
 public struct ScaleDeviceSupport: Equatable, Sendable {
     public var driverID: String
     public var displayName: String
     public var capabilities: ScaleCapabilities
+    public var linkMode: ScaleLinkMode
 
-    public init(driverID: String, displayName: String, capabilities: ScaleCapabilities) {
+    public init(
+        driverID: String,
+        displayName: String,
+        capabilities: ScaleCapabilities,
+        linkMode: ScaleLinkMode = .gatt
+    ) {
         self.driverID = driverID
         self.displayName = displayName
         self.capabilities = capabilities
+        self.linkMode = linkMode
     }
 }
 

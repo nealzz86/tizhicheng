@@ -57,6 +57,12 @@ final class BluetoothScaleManager: NSObject {
     @ObservationIgnored private var senssunSession: SenssunSession?
     @ObservationIgnored private var senssunWriteCharacteristic: CBCharacteristic?
     @ObservationIgnored private var connectingID: UUID?
+    @ObservationIgnored private var connectWatchdog: Timer?
+    /// Passive (advertisement-only) weigh state — 香山 IF_B7 never connects.
+    @ObservationIgnored private var broadcastDeviceID: UUID?
+    @ObservationIgnored private var broadcastLastAt = Date.distantPast
+    @ObservationIgnored private var broadcastFinished = false
+    @ObservationIgnored private var broadcastIdleTimer: Timer?
     /// Blocks auto-reconnect for a while after a session-driven disconnect, so a scale
     /// that keeps advertising does not get reconnected in a loop.
     @ObservationIgnored private var autoReconnectSuppressedUntil: Date?
@@ -146,12 +152,28 @@ final class BluetoothScaleManager: NSObject {
 
     func connect(_ device: DiscoveredScale) {
         ensureCentral()
+
+        // 香山 IF_B7 and its siblings are advertisement-only: a connect request is
+        // simply ignored by the hardware, which is why it used to sit at "正在连接…".
+        if device.support?.linkMode == .advertisement {
+            appendLog("\(device.displayName) 只靠广播传数据，不用连接；踩上秤就会自动读数")
+            SavedDeviceStore.shared.record(device)
+            return
+        }
+
         guard let peripheral = knownPeripherals[device.id] else {
             appendLog("找不到设备 \(device.displayName)，请重新扫描")
             return
         }
-        central?.stopScan()
-        isScanning = false
+        // A double tap (or a tap racing auto-reconnect) used to stack two connect
+        // requests, and CoreBluetooth never reports the second one.
+        if connectingID == device.id || peripheral.state == .connecting || peripheral.state == .connected {
+            appendLog("已经在连接 \(device.displayName)，忽略重复点击")
+            return
+        }
+
+        // Keep the scan running: a second, advertisement-only scale (香山 IF_B7) still
+        // has to be noticed while the GATT scale is connected.
         self.peripheral = peripheral
         peripheral.delegate = self
         activeSupport = device.support
@@ -170,9 +192,12 @@ final class BluetoothScaleManager: NSObject {
         latestWeightKg = nil
         appendLog("连接 \(device.displayName)…")
         central?.connect(peripheral)
+        armConnectWatchdog(device)
     }
 
     func disconnect() {
+        connectWatchdog?.invalidate()
+        connectWatchdog = nil
         if let peripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -182,6 +207,27 @@ final class BluetoothScaleManager: NSObject {
         teardownSenssun()
         connectionState = .idle
         appendLog("已断开连接")
+    }
+
+    /// iOS keeps a connect request pending forever when the scale goes quiet mid-handshake,
+    /// and reports neither success nor failure. Without this the app looked frozen.
+    private func armConnectWatchdog(_ device: DiscoveredScale) {
+        connectWatchdog?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            guard let self, self.connectingID == device.id else { return }
+            self.appendLog("⚠️ 连接 \(device.displayName) 超时：秤没有响应，恢复扫描，稍后再试")
+            if let peripheral = self.knownPeripherals[device.id] {
+                self.central?.cancelPeripheralConnection(peripheral)
+            }
+            self.connectingID = nil
+            self.connectionState = .failed("连接超时")
+            self.teardownAFU()
+            self.teardownSenssun()
+            self.autoReconnectSuppressedUntil = Date().addingTimeInterval(10)
+            self.resumeScanForAutoReconnect()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        connectWatchdog = timer
     }
 
     func resetLog() {
@@ -232,11 +278,15 @@ final class BluetoothScaleManager: NSObject {
     private func advertisement(from data: [String: Any], name: String, rssi: Int) -> ScaleAdvertisement {
         let services = (data[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(\.uuidString)
         let manufacturer = data[CBAdvertisementDataManufacturerDataKey] as? Data
+        // 香山 IF_B7 never accepts a connection; knowing this up front keeps us from
+        // parking a connect request on it that iOS will never answer.
+        let connectable = (data[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? true
         return ScaleAdvertisement(
             name: name,
             serviceUUIDs: services,
             manufacturerData: manufacturer,
-            rssi: rssi
+            rssi: rssi,
+            isConnectable: connectable
         )
     }
 
@@ -536,14 +586,95 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
             // Keep a driver match if a later advertisement lacks the service list.
             devices[index].rssi = entry.rssi
             devices[index].name = entry.name.isEmpty ? devices[index].name : entry.name
+            devices[index].manufacturerData = entry.manufacturerData ?? devices[index].manufacturerData
             if entry.support != nil {
                 devices[index].support = entry.support
             }
         } else if developerMode || match != nil || !name.isEmpty {
             devices.append(entry)
+            if match != nil {
+                appendLog("发现 \(entry.displayName)"
+                    + (entry.serviceUUIDs.isEmpty ? "" : " · \(entry.serviceUUIDs.joined(separator: ","))")
+                    + (entry.manufacturerData.map { " · 厂商数据 \($0.hexPreview)" } ?? ""))
+            }
+        }
+
+        // Advertisement-only scales (香山 IF_B7) carry the whole reading in the
+        // advertisement and must never be connected to. Handle them and stop here.
+        if let support = entry.support, support.linkMode == .advertisement,
+           let reading = SenssunBroadcast.decode(manufacturerData: entry.manufacturerData) {
+            handleBroadcastReading(reading, device: entry)
+            return
         }
 
         maybeAutoReconnect(peripheral: peripheral, entry: entry)
+    }
+
+    // MARK: - Advertisement-only scales (香山 IF_B7)
+
+    /// One advertisement is one data point: `0x01` while the weight is still settling,
+    /// anything else once it has settled. A settled frame ends the weigh, so a weigh is
+    /// published exactly once even though the scale keeps repeating the advertisement.
+    private func handleBroadcastReading(_ reading: SenssunBroadcast.Reading, device: DiscoveredScale) {
+        let gap = Date().timeIntervalSince(broadcastLastAt)
+        // A new live frame, a long silence, or a different scale all mean a new weigh.
+        if broadcastDeviceID != device.id || gap > 5 || (!reading.isStable && broadcastFinished) {
+            beginBroadcastWeigh(device)
+        }
+        broadcastLastAt = .now
+        broadcastDeviceID = device.id
+        armBroadcastIdleTimer()
+        guard !broadcastFinished else { return }
+
+        if reading.isStable {
+            broadcastFinished = true
+            appendLog("香山广播：体重稳定 \(String(format: "%.2f", reading.weightKg)) kg")
+            publish(ScaleReading(
+                weightKg: reading.weightKg,
+                timestamp: .now,
+                isFinal: true
+            ))
+        } else if reading.weightKg > 1 {
+            publish(ScaleReading(weightKg: reading.weightKg, timestamp: .now, isFinal: false))
+        }
+    }
+
+    private func beginBroadcastWeigh(_ device: DiscoveredScale) {
+        broadcastFinished = false
+        // Drop whatever the previous scale left behind, so its body composition is
+        // never folded into this weigh.
+        latestReading = nil
+        latestWeightKg = nil
+        // A real GATT session (or a connection in flight) owns the state; do not relabel it.
+        switch connectionState {
+        case .idle, .failed:
+            connectionState = .connected("\(device.displayName)（广播）")
+        default:
+            break
+        }
+        SavedDeviceStore.shared.record(device)
+        if autoReconnectID == nil {
+            autoReconnectID = device.id
+        }
+        appendLog("检测到 \(device.displayName) 的广播，开始读数（这类秤不需要连接）")
+    }
+
+    /// Ends the "connected" state once the scale stops advertising for a few seconds.
+    private func armBroadcastIdleTimer() {
+        guard broadcastIdleTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard Date().timeIntervalSince(self.broadcastLastAt) > 6 else { return }
+            self.broadcastIdleTimer?.invalidate()
+            self.broadcastIdleTimer = nil
+            self.broadcastDeviceID = nil
+            self.broadcastFinished = false
+            if case .connected(let name) = self.connectionState, name.hasSuffix("（广播）") {
+                self.connectionState = .idle
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        broadcastIdleTimer = timer
     }
 
     /// Reconnects to the remembered scale as soon as it shows up again.
@@ -555,14 +686,18 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
               let target = autoReconnectID,
               target == entry.id
         else { return }
-        // Only auto-connect when this really is the AFU scale (or a driver claims it),
-        // so a name-only match never yanks the phone into a bogus connection.
-        guard entry.support != nil || !entry.serviceUUIDs.isEmpty else { return }
+        // Advertisement-only scales are handled by `handleBroadcastReading`, never here.
+        guard entry.support?.linkMode != .advertisement else { return }
+        // The UUID is the scale the user explicitly chose, so it is enough on its own.
+        // Requiring a driver match here is what kept a name-only 香山 scale from ever
+        // reconnecting; the GATT tree still decides the driver after connecting.
         appendLog("检测到上次连接的秤，自动连接…")
         connect(entry)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connectWatchdog?.invalidate()
+        connectWatchdog = nil
         connectingID = nil
         connectionState = .connected(peripheral.name ?? "设备")
         appendLog("已连接 \(peripheral.name ?? peripheral.identifier.uuidString)，正在发现服务…")
@@ -574,6 +709,8 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         didFailToConnect peripheral: CBPeripheral,
         error: Error?
     ) {
+        connectWatchdog?.invalidate()
+        connectWatchdog = nil
         connectingID = nil
         // Back off so a device that keeps failing is not retried on every advertisement.
         autoReconnectSuppressedUntil = Date().addingTimeInterval(30)
@@ -588,6 +725,8 @@ extension BluetoothScaleManager: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        connectWatchdog?.invalidate()
+        connectWatchdog = nil
         connectingID = nil
         // A session ends by disconnecting on purpose; keep the scale from being grabbed
         // again immediately, but allow the next weigh to reconnect.
@@ -634,10 +773,24 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
         }
         let senssun = isSenssunDevice
         if senssun {
-            appendLog("香山设备：发现 \(services.count) 个服务，开始枚举特征")
+            let hasVendor = services.contains { service in
+                let uuid = service.uuid.uuidString.uppercased()
+                return uuid == Senssun.serviceA || uuid == Senssun.serviceB
+            }
+            if hasVendor {
+                appendLog("香山设备：发现 \(services.count) 个服务，开始枚举特征")
+            } else {
+                appendLog("⚠️ 名字像香山，但 GATT 里没有 FFF0/FFB0；这台秤可能只靠广播传数据")
+            }
+        }
+        // An unrecognised device the user tapped: walk everything once so its GATT tree
+        // lands in the log — that is all we need to write a driver for it.
+        let unknown = activeSupport == nil
+        if unknown {
+            appendLog("未识别的设备，枚举全部服务与特征以便定位")
         }
         for service in services {
-            if afu || senssun || developerMode || Self.isScaleService(service.uuid) {
+            if afu || senssun || unknown || developerMode || Self.isScaleService(service.uuid) {
                 peripheral.discoverCharacteristics(nil, for: service)
             }
         }
@@ -706,19 +859,30 @@ extension BluetoothScaleManager: CBPeripheralDelegate {
 
         let notifyID = isModelA ? Senssun.notifyA : Senssun.notifyB
         let writeID = isModelA ? Senssun.writeA : Senssun.writeB
+        let characteristics = service.characteristics ?? []
+        let canNotify = { (characteristic: CBCharacteristic) in
+            characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate)
+        }
+        let canWrite = { (characteristic: CBCharacteristic) in
+            characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse)
+        }
 
-        for characteristic in service.characteristics ?? [] {
-            let id = characteristic.uuid.uuidString.uppercased()
-            if id == notifyID,
-               characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
-                peripheral.setNotifyValue(true, for: characteristic)
-                appendLog("已订阅香山数据 \(id)")
-            }
-            if id == writeID,
-               characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {
-                senssunWriteCharacteristic = characteristic
-                appendLog("找到香山写入特征 \(id)")
-            }
+        // Firmware revisions shuffle the characteristic IDs inside the vendor service,
+        // so prefer the documented ones and fall back to the first useful characteristic.
+        let notify = characteristics.first {
+            $0.uuid.uuidString.uppercased() == notifyID && canNotify($0)
+        } ?? characteristics.first(where: canNotify)
+        let write = characteristics.first {
+            $0.uuid.uuidString.uppercased() == writeID && canWrite($0)
+        } ?? characteristics.first(where: canWrite)
+
+        if let notify {
+            peripheral.setNotifyValue(true, for: notify)
+            appendLog("已订阅香山数据 \(notify.uuid.uuidString)")
+        }
+        if let write {
+            senssunWriteCharacteristic = write
+            appendLog("找到香山写入特征 \(write.uuid.uuidString)")
         }
         if senssunWriteCharacteristic != nil {
             startSenssunSessionIfPossible()
